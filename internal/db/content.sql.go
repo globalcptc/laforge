@@ -828,6 +828,68 @@ func (q *Queries) GetScriptByRevisionAndName(ctx context.Context, arg GetScriptB
 	return i, err
 }
 
+const listContentNetworks = `-- name: ListContentNetworks :many
+WITH latest AS (
+  SELECT DISTINCT ON (cr.repository_id, COALESCE(cr.ref, '')) cr.id, cr.repository_id, COALESCE(cr.ref, '')::text AS ref
+  FROM content_revision cr
+  WHERE EXISTS (SELECT 1 FROM environment e WHERE e.content_revision_id = cr.id)
+  ORDER BY cr.repository_id, COALESCE(cr.ref, ''), cr.created_at DESC
+)
+SELECT DISTINCT r.github_owner, r.github_repo, latest.ref, e.name AS environment_name,
+       e.path AS environment_path, e.teams, p.network_name, COALESCE(n.cidr, '')::text AS cidr
+FROM latest
+JOIN repository r ON r.id = latest.repository_id
+JOIN environment e ON e.content_revision_id = latest.id
+JOIN placement p ON p.environment_id = e.id
+LEFT JOIN network n ON n.content_revision_id = latest.id AND n.name = p.network_name
+ORDER BY p.network_name, r.github_owner, r.github_repo, latest.ref, e.path
+`
+
+type ListContentNetworksRow struct {
+	GithubOwner     string `json:"github_owner"`
+	GithubRepo      string `json:"github_repo"`
+	Ref             string `json:"ref"`
+	EnvironmentName string `json:"environment_name"`
+	EnvironmentPath string `json:"environment_path"`
+	Teams           int32  `json:"teams"`
+	NetworkName     string `json:"network_name"`
+	Cidr            string `json:"cidr"`
+}
+
+// Every content network an environment places hosts on, from the newest
+// ingested revision of each repository branch (ref) that has environments.
+// Network names come from the content repos, not from any builder, so the
+// wizard's VLAN Networks card suggests them for a new builder as well as a
+// saved one.
+func (q *Queries) ListContentNetworks(ctx context.Context) ([]ListContentNetworksRow, error) {
+	rows, err := q.db.Query(ctx, listContentNetworks)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListContentNetworksRow
+	for rows.Next() {
+		var i ListContentNetworksRow
+		if err := rows.Scan(
+			&i.GithubOwner,
+			&i.GithubRepo,
+			&i.Ref,
+			&i.EnvironmentName,
+			&i.EnvironmentPath,
+			&i.Teams,
+			&i.NetworkName,
+			&i.Cidr,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listEnvironmentsByRevision = `-- name: ListEnvironmentsByRevision :many
 SELECT id, content_revision_id, path, name, schema_version, description, teams, root_password, start_at, stop_at, dns, access, vars, tags, findings, extends, agent_debug, container_logs, cidr FROM environment WHERE content_revision_id = $1 ORDER BY name
 `

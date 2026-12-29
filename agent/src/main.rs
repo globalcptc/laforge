@@ -12,6 +12,7 @@ mod commands;
 mod diag;
 mod identity;
 mod metrics;
+mod netsetup;
 mod obfuscate;
 mod protocol;
 mod selfhash;
@@ -109,6 +110,12 @@ fn run_host() -> ! {
 // management can't connect -- so a broken/absent identity never takes the
 // service down, it only means no check-in. load_agent logs why, if it can't.
 fn run_container(cmd: String) -> ! {
+    // vlan network mode: configure the container's static network FIRST --
+    // before the gateway loop or the app -- since neither can work without it.
+    // No-op unless the builder set LAFORGE_NET_ADDRESS; on failure this writes
+    // one stderr line and exits (the app must not start unreachable).
+    netsetup::configure_or_exit();
+
     // Container log forwarding is NATIVE-FIRST: by default the platform ships
     // the container's logs (a docker log driver, a Fargate logConfiguration,
     // ...), so the agent just supervises and lets the app's stdout/stderr pass

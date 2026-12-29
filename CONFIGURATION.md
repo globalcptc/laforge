@@ -264,6 +264,22 @@ network:
 `visible_from` controls **which networks** can reach this one; a host's `ports:`
 controls **which ports** on that host are reachable. Together they are the firewall.
 
+> **On an Incus builder in VLAN mode** (guests on existing site bridges, see
+> [VLAN networks](docs/builders/incus.md#vlan-networks-existing-bridges)), the
+> builder lists the networks environments may use, each with the site subnet and
+> the bridge and VLAN it's on. In that mode:
+>
+> - Every network the environment uses must be listed in the builder's VLAN
+>   Networks with the **same `cidr`**, or the build fails before deploying.
+> - Every host and container needs a `last_octet`. Guests get static addresses;
+>   the gateway is the CIDR's `.1` unless the builder sets another.
+> - `visible_from` and `ports:` are **not enforced** by LaForge; the upstream
+>   router or firewall must enforce them.
+> - `public:` ports and closing access (`access:` windows, Close, Reduce) are
+>   refused; handle them on the upstream router or firewall.
+> - A single-image `container:` needs agent delivery on, because the agent sets
+>   its address.
+
 ---
 
 ## Host

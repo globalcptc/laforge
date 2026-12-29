@@ -155,6 +155,7 @@ type BuilderConfig struct {
 	MaxConcurrency               int32              `json:"max_concurrency"`
 	MicrocloudClusterGroup       string             `json:"microcloud_cluster_group"`
 	IncusHostMaxConcurrency      int32              `json:"incus_host_max_concurrency"`
+	IncusVlanNetworks            json.RawMessage    `json:"incus_vlan_networks"`
 }
 
 type BuilderCredential struct {

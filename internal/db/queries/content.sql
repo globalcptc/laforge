@@ -156,3 +156,24 @@ ORDER BY people_source.name, person.username;
 INSERT INTO placement (environment_id, network_name, object_kind, object_name, as_name, last_octet, public)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
 RETURNING *;
+
+-- name: ListContentNetworks :many
+-- Every content network an environment places hosts on, from the newest
+-- ingested revision of each repository branch (ref) that has environments.
+-- Network names come from the content repos, not from any builder, so the
+-- wizard's VLAN Networks card suggests them for a new builder as well as a
+-- saved one.
+WITH latest AS (
+  SELECT DISTINCT ON (cr.repository_id, COALESCE(cr.ref, '')) cr.id, cr.repository_id, COALESCE(cr.ref, '')::text AS ref
+  FROM content_revision cr
+  WHERE EXISTS (SELECT 1 FROM environment e WHERE e.content_revision_id = cr.id)
+  ORDER BY cr.repository_id, COALESCE(cr.ref, ''), cr.created_at DESC
+)
+SELECT DISTINCT r.github_owner, r.github_repo, latest.ref, e.name AS environment_name,
+       e.path AS environment_path, e.teams, p.network_name, COALESCE(n.cidr, '')::text AS cidr
+FROM latest
+JOIN repository r ON r.id = latest.repository_id
+JOIN environment e ON e.content_revision_id = latest.id
+JOIN placement p ON p.environment_id = e.id
+LEFT JOIN network n ON n.content_revision_id = latest.id AND n.name = p.network_name
+ORDER BY p.network_name, r.github_owner, r.github_repo, latest.ref, e.path;

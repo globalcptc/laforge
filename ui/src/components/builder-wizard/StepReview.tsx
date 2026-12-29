@@ -1,5 +1,5 @@
 import { Badge } from '../../ui'
-import { KIND_LABEL, isCloud, shortFingerprint, type Draft } from './model'
+import { KIND_LABEL, isCloud, resolveVLANRow, shortFingerprint, usesVLAN, type Draft } from './model'
 
 export function StepReview({ draft }: { draft: Draft }) {
   const cloud = isCloud(draft.kind)
@@ -76,11 +76,35 @@ export function StepReview({ draft }: { draft: Draft }) {
                       project <span className="font-mono">{h.project || 'default'}</span> ·{' '}
                     </>
                   )}
-                  pool <span className="font-mono">{h.storagePool || '—'}</span> · {draft.kind === 'incus' && h.networkType === 'bridge' ? 'native bridges' : <>OVN uplink <span className="font-mono">{h.uplink || '—'}</span></>}
+                  pool <span className="font-mono">{h.storagePool || '—'}</span> · {draft.kind === 'incus' && h.networkType === 'bridge' ? 'native bridges' : draft.kind === 'incus' && h.networkType === 'vlan' ? 'existing VLAN bridges' : <>OVN uplink <span className="font-mono">{h.uplink || '—'}</span></>}
                 </div>
               </Row>
             ))}
           </Section>
+
+          {usesVLAN(draft) && (
+            <Section title="VLAN Networks">
+              {(draft.vlanRows ?? []).map((r) => {
+                const seg = (t: number) => {
+                  const s = resolveVLANRow(r, t)
+                  return `${s.parent}${s.vlan ? ` VLAN ${s.vlan}` : ''}`
+                }
+                return (
+                  <Row key={r.key} label={<span className="font-mono">{r.network || '—'}</span>}>
+                    <div className="font-mono text-xs">
+                      team 1 → {seg(1)} · team 2 → {seg(2)} · team 3 → {seg(3)}
+                    </div>
+                    <div className="text-xs text-fg-muted">
+                      subnet <span className="font-mono">{r.cidr || '—'}</span> · gateway <span className="font-mono">{r.gateway || '.1'}</span>
+                      {r.dns && <> · DNS <span className="font-mono">{r.dns}</span></>}
+                      {r.mtu && <> · MTU {r.mtu}</>}
+                    </div>
+                  </Row>
+                )
+              })}
+              <Row label="Default DNS">{draft.vlanDNS || 'None'}</Row>
+            </Section>
+          )}
 
           {draft.kind === 'microcloud' && draft.microcloudPublicAccess?.type === 'nic' && (
             <Section title="Public access — separate NIC">

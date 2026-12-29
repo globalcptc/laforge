@@ -12,11 +12,16 @@ type Config struct {
 	Images map[string]ImageRef
 	// Sizes maps a content `size` field to concrete resource limits.
 	Sizes map[string]SizeSpec
-	// NetworkType selects native host-routed bridges or legacy OVN networks.
-	// Empty preserves old configurations with an OVN uplink; without one it uses bridges.
+	// NetworkType selects native host-routed bridges ("bridge"), OVN networks
+	// ("ovn"), or pre-existing site VLAN bridges ("vlan"). Empty means OVN when an
+	// uplink is set, otherwise bridge.
 	NetworkType string
 	// OVNUplinkNetwork is only used with OVN networking.
 	OVNUplinkNetwork string
+	// VLANNetworks maps content networks onto the site's pre-existing bridges
+	// and VLANs; only used in vlan mode (NetworkType "vlan"). Shared by every
+	// host of a pool -- see vlan.go.
+	VLANNetworks VLANNetworks
 	// StoragePool is the Incus storage pool a host's root disk device is
 	// created on -- defaults to "default" (this package's own single-node
 	// test daemon's real pool name, and Incus's own out-of-the-box

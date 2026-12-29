@@ -156,6 +156,19 @@ established connections, not merely stop new ones.** This is the one place a
   stateless NACL deny / ENI bounce (AWS) or conntrack flush on the compute host
   (OpenStack). Documented as a DRAFT gap, not silently under-delivered.
 
+A builder that **can't** control access at all (the Incus builder's `vlan` mode,
+on bridges it doesn't manage) implements the optional
+`builder.AccessControlReporter` and returns `false` plus a reason. The API then
+refuses close and reduce with a 409, the access schedule never queues a close,
+and the UI disables those controls. `CloseAccess` still returns
+`builder.ErrPermanentConfig` as a backstop. Never report a close you didn't
+apply.
+
+A builder that attaches guests to **pre-existing site networks** implements
+`builder.SiteNetworkChecker` (`ValidateNetworkNames`, `CheckSiteNetworks`). The
+pre-build compatibility check calls it: error findings fail the build before
+anything deploys, and warnings become a `builder.compat.warning` build event.
+
 ### PowerAction — infrastructure-level, agent-independent
 
 `start` / `stop` / `reboot`, addressed by `externalRef`, working even when the

@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+
+	"github.com/globalcptc/laforge/internal/builder"
 )
 
 // Team access open/close.
@@ -73,6 +75,15 @@ func (b *Builder) OpenAccess(ctx context.Context, team string) error {
 }
 
 func (b *Builder) setAccess(ctx context.Context, team string, closed bool) error {
+	// vlan mode: guests sit on site bridges LaForge doesn't manage, so there is
+	// nothing to firewall. Closing must not pretend to succeed; opening is a no-op
+	// so it can never wedge a team.
+	if b.Config.NetworkMode() == NetworkModeVLAN {
+		if closed {
+			return fmt.Errorf("%w: %s", builder.ErrPermanentConfig, vlanAccessReason)
+		}
+		return nil
+	}
 	instances, err := b.teamInstances(ctx, team)
 	if err != nil {
 		return err

@@ -209,8 +209,16 @@ export interface RestartStepsResponse {
   from_group: number
 }
 
+// A builder's refusal to open/close access (Incus on existing VLAN bridges).
+export interface AccessControl {
+  supported: boolean
+  reason?: string
+}
+
 export interface TeamSummary extends Team {
   objects: DeployedObject[]
+  /** Set only when this team's builder can't control access. */
+  access_control?: AccessControl
 }
 
 export interface AccessWindow {
@@ -221,6 +229,8 @@ export interface AccessWindow {
 export interface BuildDetail extends Build {
   teams: TeamSummary[]
   access?: AccessWindow[]
+  /** Set when any team's builder can't control access: the Access page's banner. */
+  access_control?: AccessControl
   // Commit + builder for the build header (resolved best-effort server-side).
   builder_config_name?: string
   builder_kind?: string
@@ -815,8 +825,86 @@ export interface IncusSizeSpec {
 // uses the single incus_api_url/... fields below directly, since a real
 // MicroCloud cluster has exactly one endpoint no matter how many members
 // it has (any one answers for the whole cluster).
+export type IncusNetworkType = 'bridge' | 'ovn' | 'vlan'
+
+// VLANNetwork mirrors internal/builder/incus.VLANNetwork: one content network
+// mapped onto a pre-existing host bridge (and, on a trunk bridge, a VLAN tag).
+export interface VLANNetwork {
+  /** Site subnet on this VLAN; guests are addressed from it and the content network's CIDR must match. */
+  cidr: string
+  /** Host bridge; `{team}` is replaced with the team number. */
+  parent: string
+  /** Team 1's VLAN tag on the guest NIC; 0/absent = untagged. */
+  vlan?: number
+  /** Added per team: team t gets vlan + (t-1) * vlan_step. */
+  vlan_step?: number
+  /** Default gateway; absent = the network's .1. */
+  gateway?: string
+  dns_servers?: string[]
+  mtu?: number
+}
+
+// VLANNetworks mirrors internal/builder/incus.VLANNetworks -- the builder
+// config's incus_vlan_networks column, shared by every vlan host.
+export interface VLANNetworks {
+  dns_servers?: string[]
+  /** Keyed by content network name. */
+  networks?: Record<string, VLANNetwork>
+}
+
+// The Check Bridges report (internal/builder.NetworkCheckReport).
+export interface NetworkCheckFinding {
+  severity: 'error' | 'warning' | 'info'
+  host?: string
+  network?: string
+  team?: number
+  bridge?: string
+  message: string
+}
+
+export interface NetworkBridgeState {
+  host: string
+  network: string
+  teams: number[]
+  bridge: string
+  vlan?: number
+  exists: boolean
+  managed: boolean
+  up: boolean
+  mtu?: number
+  vlan_filtering: boolean
+  uplink_port?: string
+  uplink_vlan?: number
+}
+
+export interface NetworkCheckReport {
+  bridges: NetworkBridgeState[]
+  findings: NetworkCheckFinding[]
+}
+
+// GET /content-networks: the content networks the environments in the content
+// repos use (newest revision of each branch), for the VLAN Networks card.
+export interface ContentNetworkUse {
+  repository: string
+  branch: string
+  environment: string
+  environment_path: string
+  teams: number
+  cidr: string
+}
+
+export interface ContentNetwork {
+  name: string
+  cidrs: string[]
+  environments: ContentNetworkUse[]
+}
+
+export interface ContentNetworks {
+  networks: ContentNetwork[]
+}
+
 export interface IncusHostConfig {
-  network_type?: 'bridge' | 'ovn'
+  network_type?: IncusNetworkType
   credential_id?: string
   api_url: string
   client_cert_path: string
@@ -932,6 +1020,8 @@ export interface BuilderConfig {
   max_concurrency?: number
   /** Incus pools: cap on concurrent instance deploys on each host, critical-path first; 0 = unlimited. */
   incus_host_max_concurrency?: number
+  /** Incus vlan mode: content network -> existing bridge/VLAN mapping. */
+  incus_vlan_networks?: VLANNetworks
   created_at: string
   updated_at: string
 }
@@ -952,6 +1042,7 @@ export interface BuilderConfigRequest {
   incus_sizes?: Record<string, IncusSizeSpec>
   incus_hosts?: IncusHostConfig[]
   incus_one_team_per_host?: boolean
+  incus_vlan_networks?: VLANNetworks
   incus_credential_id?: string
   aws_credential_id?: string
   microcloud_public_access?: MicrocloudPublicAccess

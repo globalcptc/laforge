@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/globalcptc/laforge/internal/builder"
@@ -15,6 +16,13 @@ import (
 // ConfigureNetworkAccess routes a team's networks (OVN peers or native host
 // routing) and attaches per-NIC ACLs for declared private ports and visible_from.
 func (b *Builder) ConfigureNetworkAccess(ctx context.Context, team string, networks []builder.NetworkAccess) error {
+	// vlan mode: Incus ACLs only attach to networks Incus manages, and routing
+	// between VLANs happens upstream, so visible_from / ports: are the upstream
+	// router or firewall's job. Logged, never enforced, never failed.
+	if b.Config.NetworkMode() == NetworkModeVLAN {
+		slog.WarnContext(ctx, "Incus vlan mode: visible_from and ports: are not enforced by LaForge; enforce them on the upstream router or firewall", "team", team, "networks", len(networks))
+		return nil
+	}
 	// The real Incus names + CIDRs, keyed by the ExternalName the caller used.
 	incusName := make(map[string]string, len(networks))
 	cidr := make(map[string]string, len(networks))

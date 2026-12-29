@@ -1,6 +1,6 @@
 import { useParams } from '@tanstack/react-router'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ChevronDown, Clock, Lock, Unlock } from 'lucide-react'
+import { ChevronDown, Clock, Lock, ShieldOff, Unlock } from 'lucide-react'
 import { useBuild, useSetTeamAccess } from '../api/hooks'
 import { useTimeFormat } from '../lib/time'
 import { StatusBadge } from '../components/StatusBadge'
@@ -8,6 +8,7 @@ import { AccessCountdown } from '../components/AccessCountdown'
 import { AnchoredPopover, Button, buttonClass, Card, cn, Spinner, useToast } from '../ui'
 import { buildIsReadOnly } from '../lib/build'
 import type { AccessChange, Team } from '../api/types'
+import { ApiError } from '../api/client'
 
 // "Build → Access": current state per team, and
 // "extend team 4 by 30 minutes is one control, not a form." Every
@@ -31,7 +32,12 @@ export function BuildAccess() {
       {
         onSuccess: () =>
           toast({ title: `Team ${teamNumber} ${action === 'close' ? 'closing' : 'opening'}`, description: 'Applying on the builder — the badge updates when it takes effect.', tone: 'success' }),
-        onError: (e) => toast({ title: `Team ${teamNumber}: ${action} failed`, description: e instanceof Error ? e.message : 'error', tone: 'danger' }),
+        onError: (e) =>
+          toast({
+            title: e instanceof ApiError && e.status === 409 ? `Team ${teamNumber}: Access Control Unavailable` : `Team ${teamNumber}: ${action} failed`,
+            description: e instanceof Error ? e.message : 'error',
+            tone: 'danger',
+          }),
       },
     )
   }
@@ -39,8 +45,12 @@ export function BuildAccess() {
   // would be noise); each team's badge updates on its own as it takes effect.
   const toggleAll = (action: 'open' | 'close') => {
     if (!build) return
-    toast({ title: `${action === 'close' ? 'Closing' : 'Opening'} all ${build.teams.length} teams…`, tone: 'info' })
-    for (const team of build.teams) {
+    // A team whose builder can't close access is skipped, not sent a request
+    // that can only be refused.
+    const teams = action === 'close' ? build.teams.filter((t) => !t.access_control) : build.teams
+    if (teams.length === 0) return
+    toast({ title: `${action === 'close' ? 'Closing' : 'Opening'} all ${teams.length} teams…`, tone: 'info' })
+    for (const team of teams) {
       setAccess.mutate({ team: team.team_number, action })
     }
   }
@@ -54,7 +64,7 @@ export function BuildAccess() {
   // extending one would reopen it. One summary toast for the batch.
   const adjustAll = async (action: 'extend' | 'reduce', mins: number) => {
     if (!build) return
-    const open = build.teams.filter((t) => t.access_state === 'open')
+    const open = build.teams.filter((t) => t.access_state === 'open' && !(action === 'reduce' && t.access_control))
     const skipped = build.teams.filter((t) => t.access_state !== 'open').map((t) => t.team_number)
     if (open.length === 0) {
       toast({ title: `No open teams to ${action}`, description: 'Every team is closed.', tone: 'info' })
@@ -98,6 +108,10 @@ export function BuildAccess() {
     )
 
   const readOnly = buildIsReadOnly(build.status)
+  // Access control unavailable (Incus on existing VLAN bridges): Close, Close
+  // All and Reduce are disabled with the builder's reason.
+  const noControl = build.access_control
+  const allUncontrolled = build.teams.length > 0 && build.teams.every((t) => t.access_control)
   const changing = build.teams.flatMap((t) => (t.access_change && t.access_change.state !== 'failed' ? [t.access_change] : []))
 
   return (
@@ -105,6 +119,18 @@ export function BuildAccess() {
       {readOnly && (
         <div className="rounded-token border border-border bg-surface-sunken px-3 py-2 text-xs text-fg-muted">
           This build has been torn down — access is read-only.
+        </div>
+      )}
+      {noControl && (
+        <div role="alert" className="flex items-start gap-2 rounded-token border border-danger/40 bg-danger-soft px-3 py-2 text-sm text-danger">
+          <ShieldOff size={16} className="mt-0.5 shrink-0" />
+          <div>
+            <div className="font-semibold">Access Control Unavailable</div>
+            <div className="text-xs">
+              {noControl.reason}.
+              {build.access && build.access.length > 0 && " This environment's access schedule is not enforced by LaForge."}
+            </div>
+          </div>
         </div>
       )}
       {build.access && build.access.length > 0 && (
@@ -135,6 +161,8 @@ export function BuildAccess() {
                     <Unlock size={14} className="text-accent" /> Open All
                   </MenuItem>
                   <MenuItem
+                    disabled={allUncontrolled}
+                    title={allUncontrolled ? noControl?.reason : undefined}
                     onClick={() => {
                       close()
                       toggleAll('close')
@@ -160,6 +188,7 @@ export function BuildAccess() {
                     heading="Reduce All"
                     sign="−"
                     variant="secondary"
+                    disabled={allUncontrolled}
                     onPick={(mins) => {
                       close()
                       void adjustAll('reduce', mins)
@@ -178,7 +207,7 @@ export function BuildAccess() {
           <Card key={team.id} className="flex items-center justify-between px-4 py-3">
             <div className="flex items-center gap-3">
               <span className="font-medium text-fg">Team {team.team_number}</span>
-              <StatusBadge status={accessBadge(team)} />
+              <StatusBadge status={team.access_control ? 'not_enforced' : accessBadge(team)} />
               {team.access_change && <AccessChangeNote change={team.access_change} />}
               {/* The next scheduled window transition as one line (datetime +
                   countdown), using this team's own override so a genuine
@@ -194,7 +223,13 @@ export function BuildAccess() {
               <div className="flex items-center gap-2">
                 {/* One button that toggles: an open team shows Close (danger),
                     a closed team shows Open (accent). */}
-                {team.access_state === 'open' ? (
+                {team.access_control ? (
+                  <span title={team.access_control.reason}>
+                    <Button variant="danger" size="sm" className="bg-orange hover:brightness-95" disabled>
+                      <Lock size={14} /> Close
+                    </Button>
+                  </span>
+                ) : team.access_state === 'open' ? (
                   <Button variant="danger" size="sm" className="bg-orange hover:brightness-95" onClick={() => toggleAccess(team.team_number, team.access_state)} disabled={setAccess.isPending}>
                     <Lock size={14} /> Close
                   </Button>
@@ -222,6 +257,7 @@ export function BuildAccess() {
                   prompt="Reduce by"
                   sign="−"
                   choiceVariant="secondary"
+                  disabledReason={team.access_control?.reason}
                   open={reducing}
                   onOpen={() => setReduceFor(team.team_number)}
                   onPick={(mins) => {
@@ -249,6 +285,7 @@ function MinutesPicker({
   onOpen,
   onPick,
   choiceVariant,
+  disabledReason,
 }: {
   label: string
   prompt: string
@@ -257,11 +294,13 @@ function MinutesPicker({
   onOpen: () => void
   onPick: (mins: number) => void
   choiceVariant?: 'secondary'
+  /** When set, the control is disabled and this explains why. */
+  disabledReason?: string
 }) {
   return (
-    <div className="flex items-center gap-1">
+    <div className="flex items-center gap-1" title={disabledReason}>
       <div className={cn('overflow-hidden transition-all duration-500 ease-in-out', open ? 'max-w-0 opacity-0' : 'max-w-[9rem] opacity-100')}>
-        <Button variant="ghost" size="sm" className="shrink-0" tabIndex={open ? -1 : undefined} onClick={onOpen}>
+        <Button variant="ghost" size="sm" className="shrink-0" tabIndex={open ? -1 : undefined} onClick={onOpen} disabled={!!disabledReason}>
           <Clock size={14} /> {label}
         </Button>
       </div>
@@ -314,22 +353,22 @@ function ActionMenu({ label, icon, disabled, children }: { label: string; icon: 
   )
 }
 
-function MenuItem({ onClick, children }: { onClick: () => void; children: ReactNode }) {
+function MenuItem({ onClick, children, disabled, title }: { onClick: () => void; children: ReactNode; disabled?: boolean; title?: string }) {
   return (
-    <button type="button" role="menuitem" onClick={onClick} className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-sm text-fg hover:bg-surface-hover">
+    <button type="button" role="menuitem" onClick={onClick} disabled={disabled} title={title} className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-sm text-fg hover:bg-surface-hover disabled:pointer-events-none disabled:opacity-50">
       {children}
     </button>
   )
 }
 
 // MinutesRow is one labelled row of +Nm / −Nm choices inside the Time menu.
-function MinutesRow({ heading, sign, variant, onPick }: { heading: string; sign: string; variant?: 'secondary'; onPick: (mins: number) => void }) {
+function MinutesRow({ heading, sign, variant, onPick, disabled }: { heading: string; sign: string; variant?: 'secondary'; onPick: (mins: number) => void; disabled?: boolean }) {
   return (
     <div className="px-2.5 py-1.5">
       <div className="pb-1 text-[11px] font-semibold uppercase tracking-wide text-fg-subtle">{heading}</div>
       <div className="flex items-center gap-1">
         {MINUTE_CHOICES.map((mins) => (
-          <Button key={mins} variant={variant} size="sm" role="menuitem" onClick={() => onPick(mins)}>
+          <Button key={mins} variant={variant} size="sm" role="menuitem" onClick={() => onPick(mins)} disabled={disabled}>
             {sign}
             {mins}m
           </Button>

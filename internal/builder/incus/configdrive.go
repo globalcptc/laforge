@@ -33,6 +33,13 @@ func cidataVolName(instanceName string) string {
 // first-boot user-data can copy the agent off the config drive instead of
 // downloading it (embed-first delivery); an empty agentBinary just omits it.
 func buildCidataISO(instanceID, userData string, agentBinary []byte, agentFile string) ([]byte, error) {
+	return buildCidataISOWithNetwork(instanceID, userData, "", agentBinary, agentFile)
+}
+
+// buildCidataISOWithNetwork also writes a NoCloud network-config file when
+// networkConfig is non-empty -- the guest's static address in vlan mode, read by
+// both cloud-init and cloudbase-init.
+func buildCidataISOWithNetwork(instanceID, userData, networkConfig string, agentBinary []byte, agentFile string) ([]byte, error) {
 	w, err := iso9660.NewWriter()
 	if err != nil {
 		return nil, fmt.Errorf("creating ISO writer: %w", err)
@@ -45,6 +52,11 @@ func buildCidataISO(instanceID, userData string, agentBinary []byte, agentFile s
 	}
 	if err := w.AddFile(strings.NewReader(userData), "user-data"); err != nil {
 		return nil, fmt.Errorf("adding user-data: %w", err)
+	}
+	if networkConfig != "" {
+		if err := w.AddFile(strings.NewReader(networkConfig), "network-config"); err != nil {
+			return nil, fmt.Errorf("adding network-config: %w", err)
+		}
 	}
 	if len(agentBinary) > 0 && agentFile != "" {
 		if err := w.AddFile(bytes.NewReader(agentBinary), agentFile); err != nil {

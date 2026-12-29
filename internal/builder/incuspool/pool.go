@@ -249,6 +249,12 @@ func (p *Pool) ValidateTeamCount(teams int) error {
 	if p.OneTeamPerHost && teams > len(p.Hosts) {
 		return fmt.Errorf("%w: one team per host requires %d distinct Incus hosts, but only %d are configured", builder.ErrPermanentConfig, teams, len(p.Hosts))
 	}
+	// vlan mode: every team network must land on its own bridge/VLAN segment.
+	if m, ok := p.vlanMapping(); ok {
+		if err := m.ValidateTeams(teams); err != nil {
+			return fmt.Errorf("%w: %v", builder.ErrPermanentConfig, err)
+		}
+	}
 	// Content repeats the same subnets for every team; a native bridge host cannot take a second copy.
 	for n := len(p.Hosts); n < teams; n++ {
 		if p.Hosts[n%len(p.Hosts)].Config.NetworkMode() == "bridge" {

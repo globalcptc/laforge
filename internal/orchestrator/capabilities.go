@@ -4,9 +4,12 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -119,10 +122,103 @@ func checkBuilderCompatibility(ctx context.Context, q *db.Queries, pool *pgxpool
 	if err := checkBuilderCompatibilityNow(ctx, b, builderName, kind, c, env, containerNames, images); err != nil {
 		return err
 	}
+	warnings, err := checkSiteNetworks(ctx, b, builderName, c, env)
+	if err != nil {
+		return err
+	}
+	noteCompatWarnings(ctx, q, build, cacheKey, warnings)
 	compatMu.Lock()
 	compatPassed[cacheKey] = time.Now()
 	compatMu.Unlock()
 	return nil
+}
+
+// compatWarned is the warning set last recorded per compatibility cache key, so
+// an unchanged set isn't re-logged on every hourly recheck.
+var compatWarned = map[string]string{}
+
+// noteCompatWarnings records a builder's non-fatal compatibility findings as
+// one build event, when they differ from what was last recorded.
+func noteCompatWarnings(ctx context.Context, q *db.Queries, build db.Build, cacheKey string, warnings []string) {
+	joined := strings.Join(warnings, "\n")
+	compatMu.Lock()
+	same := compatWarned[cacheKey] == joined
+	compatWarned[cacheKey] = joined
+	compatMu.Unlock()
+	if same || len(warnings) == 0 {
+		return
+	}
+	payload, _ := json.Marshal(map[string]any{"warnings": warnings})
+	q.CreateEvent(ctx, db.CreateEventParams{
+		BuildID: build.ID, Kind: "builder.compat.warning",
+		Message: fmt.Sprintf("builder compatibility: %d warning(s): %s", len(warnings), warnings[0]),
+		Payload: payload,
+	})
+}
+
+// checkSiteNetworks runs a site-network builder's checks (Incus vlan mode):
+// every environment network mapped, and every mapped bridge present and wired
+// consistently on every host that serves a team. Errors fail the build before
+// anything deploys; warnings are returned for the build's event log, together
+// with the features this builder can't enforce (visible_from / ports:, access
+// windows).
+func checkSiteNetworks(ctx context.Context, b builder.Builder, builderName string, c *loader.Content, env *loader.Environment) ([]string, error) {
+	checker, ok := b.(builder.SiteNetworkChecker)
+	if !ok {
+		return nil, nil
+	}
+	names := make([]string, 0, len(env.Networks))
+	cidrs := make(map[string]string, len(env.Networks))
+	for n := range env.Networks {
+		names = append(names, n)
+		cidrs[n] = ""
+	}
+	for _, n := range c.Networks {
+		if _, ok := cidrs[n.Name]; ok {
+			cidrs[n.Name] = n.CIDR
+		}
+	}
+	sort.Strings(names)
+	if err := checker.ValidateNetworks(cidrs); err != nil {
+		return nil, fmt.Errorf("environment %q incompatible with builder %q: %w", env.Name, builderName, err)
+	}
+	report, err := checker.CheckSiteNetworks(ctx, env.Teams, names)
+	if err != nil {
+		return nil, fmt.Errorf("environment %q: checking builder %q site networks: %w", env.Name, builderName, err)
+	}
+	var warnings, errs []string
+	for _, f := range report.Findings {
+		msg := f.Message
+		if f.Host != "" {
+			msg = f.Host + ": " + msg
+		}
+		switch f.Severity {
+		case builder.FindingError:
+			errs = append(errs, msg)
+		case builder.FindingWarning:
+			warnings = append(warnings, msg)
+		}
+	}
+	if len(errs) > 0 {
+		return nil, fmt.Errorf("%w: environment %q: builder %q site networks: %s", builder.ErrPermanentConfig, env.Name, builderName, strings.Join(errs, "; "))
+	}
+	if len(report.Bridges) == 0 {
+		return warnings, nil // no vlan host serves this environment
+	}
+	for _, n := range names {
+		if net := findNetwork(c, n); net != nil && len(net.VisibleFrom) > 0 {
+			warnings = append(warnings, "visible_from and ports: are not enforced on existing VLAN bridges; enforce them on the upstream router or firewall")
+			break
+		}
+	}
+	if len(env.Access) > 0 {
+		if r, ok := b.(builder.AccessControlReporter); ok {
+			if supported, reason := r.AccessControl("1"); !supported {
+				warnings = append(warnings, "the environment's access: schedule will not be enforced: "+reason)
+			}
+		}
+	}
+	return warnings, nil
 }
 
 func checkBuilderCompatibilityNow(ctx context.Context, b builder.Builder, builderName, kind string, c *loader.Content, env *loader.Environment, containerNames map[string]bool, images map[string]bool) error {

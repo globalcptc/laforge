@@ -445,6 +445,21 @@ func resolveIncusPool(pool *pgxpool.Pool, row db.BuilderConfig) (builder.Builder
 		return nil, err
 	}
 
+	var vlanNetworks incus.VLANNetworks
+	if len(row.IncusVlanNetworks) > 0 {
+		if err := json.Unmarshal(row.IncusVlanNetworks, &vlanNetworks); err != nil {
+			return nil, fmt.Errorf("builder config %q: decoding incus_vlan_networks: %w", row.Name, err)
+		}
+	}
+	for _, hc := range hostConfigs {
+		if hc.NetworkType == incus.NetworkModeVLAN {
+			if err := vlanNetworks.Validate(); err != nil {
+				return nil, fmt.Errorf("builder config %q: incus_vlan_networks: %w", row.Name, err)
+			}
+			break
+		}
+	}
+
 	requireDistinct := row.IncusOneTeamPerHost
 	for _, hc := range hostConfigs {
 		if (incus.Config{NetworkType: hc.NetworkType, OVNUplinkNetwork: hc.OVNUplinkNetwork}).NetworkMode() == "bridge" {
@@ -455,8 +470,8 @@ func resolveIncusPool(pool *pgxpool.Pool, row db.BuilderConfig) (builder.Builder
 	seenEndpoints := map[string]bool{}
 	seenCertificates := map[string]bool{}
 	for i, hc := range hostConfigs {
-		if hc.NetworkType != "" && hc.NetworkType != "bridge" && hc.NetworkType != "ovn" {
-			return nil, fmt.Errorf("incus_hosts[%d]: network_type must be bridge or ovn", i)
+		if hc.NetworkType != "" && hc.NetworkType != "bridge" && hc.NetworkType != "ovn" && hc.NetworkType != incus.NetworkModeVLAN {
+			return nil, fmt.Errorf("incus_hosts[%d]: network_type must be bridge, ovn or vlan", i)
 		}
 		if hc.NetworkType == "ovn" && hc.OVNUplinkNetwork == "" {
 			return nil, fmt.Errorf("incus_hosts[%d]: OVN requires an uplink network", i)
@@ -495,6 +510,7 @@ func resolveIncusPool(pool *pgxpool.Pool, row db.BuilderConfig) (builder.Builder
 		hosts = append(hosts, incus.New(client, incus.Config{
 			Images: images, Sizes: sizes,
 			NetworkType: hc.NetworkType, OVNUplinkNetwork: hc.OVNUplinkNetwork, StoragePool: hc.StoragePool, DockerBaseFingerprint: row.DockerBaseFingerprint,
+			VLANNetworks:         vlanNetworks,
 			ExternalAccessIP:     db.StrOrEmpty(row.ExternalAccessIp),
 			ExternalPortMin:      int(db.Int32OrZero(row.ExternalPortMin)),
 			ExternalPortMax:      int(db.Int32OrZero(row.ExternalPortMax)),

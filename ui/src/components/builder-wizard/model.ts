@@ -6,8 +6,10 @@ import type {
   ImageInfo,
   IncusHostConfig,
   IncusImageRef,
+  IncusNetworkType,
   IncusSizeSpec,
   NetworkInfo,
+  VLANNetworks,
   SnapshotInfo,
 } from '../../api/types'
 
@@ -32,7 +34,7 @@ export interface HostDraft {
   legacy?: IncusHostConfig
   storagePool: string
   uplink: string
-  networkType?: 'bridge' | 'ovn'
+  networkType?: IncusNetworkType
   // MicroCloud only: the LXD project everything is created in; '' is `default`.
   project?: string
   timeoutSeconds: number
@@ -67,8 +69,106 @@ export interface SizeDraft {
   type?: string
 }
 
+// One row of the VLAN Networks card: a site network environments on this
+// builder may use -- its subnet and the existing bridge (and VLAN) it's on.
+// Numbers are kept as strings while editing; '' means unset.
+export interface VLANRowDraft {
+  key: string
+  network: string
+  cidr: string
+  parent: string
+  vlan: string
+  vlanStep: string
+  gateway: string
+  dns: string
+  mtu: string
+}
+
+export const emptyVLANRow = (): VLANRowDraft => ({ key: newKey(), network: '', cidr: '', parent: '', vlan: '', vlanStep: '', gateway: '', dns: '', mtu: '' })
+
+export const usesVLAN = (d: Pick<Draft, 'kind' | 'hosts'>): boolean => d.kind === 'incus' && d.hosts.some((h) => h.networkType === 'vlan')
+
+const splitList = (s: string): string[] => s.split(/[\s,]+/).map((v) => v.trim()).filter(Boolean)
+const toInt = (s: string): number | undefined => {
+  const n = parseInt(s.trim(), 10)
+  return Number.isFinite(n) && n > 0 ? n : undefined
+}
+
+export function vlanRowsFromConfig(v?: VLANNetworks): { rows: VLANRowDraft[]; dns: string } {
+  const rows = Object.entries(v?.networks ?? {})
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([network, n]) => ({
+      key: newKey(),
+      network,
+      cidr: n.cidr ?? '',
+      parent: n.parent,
+      vlan: n.vlan ? String(n.vlan) : '',
+      vlanStep: n.vlan_step ? String(n.vlan_step) : '',
+      gateway: n.gateway ?? '',
+      dns: (n.dns_servers ?? []).join(', '),
+      mtu: n.mtu ? String(n.mtu) : '',
+    }))
+  return { rows, dns: (v?.dns_servers ?? []).join(', ') }
+}
+
+export function vlanNetworksFromDraft(d: Pick<Draft, 'vlanRows' | 'vlanDNS'>): VLANNetworks {
+  const networks: VLANNetworks['networks'] = {}
+  for (const r of d.vlanRows ?? []) {
+    if (!r.network.trim()) continue
+    const dns = splitList(r.dns)
+    networks[r.network.trim()] = {
+      cidr: r.cidr.trim(),
+      parent: r.parent.trim(),
+      vlan: toInt(r.vlan),
+      vlan_step: toInt(r.vlanStep),
+      gateway: r.gateway.trim() || undefined,
+      dns_servers: dns.length ? dns : undefined,
+      mtu: toInt(r.mtu),
+    }
+  }
+  const dns = splitList(d.vlanDNS ?? '')
+  return { dns_servers: dns.length ? dns : undefined, networks }
+}
+
+// cidrProblem is why a CIDR isn't a usable site subnet (the same rules as
+// incus.VLANNetwork.prefix), or null. Empty is reported as required.
+export function cidrProblem(s: string): string | null {
+  const v = s.trim()
+  if (!v) return 'CIDR is required'
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/.exec(v)
+  if (!m) return 'Not an IPv4 CIDR'
+  const octets = m.slice(1, 5).map(Number)
+  const bits = Number(m[5])
+  if (octets.some((o) => o > 255) || bits > 32) return 'Not an IPv4 CIDR'
+  if (bits > 30) return 'Too small for a gateway and guests'
+  const addr = octets.reduce((a, o) => a * 256 + o, 0)
+  const size = 2 ** (32 - bits)
+  if (addr % size !== 0) {
+    const net = addr - (addr % size)
+    return `Host bits set; use ${[24, 16, 8, 0].map((sh) => Math.floor(net / 2 ** sh) % 256).join('.')}/${bits}`
+  }
+  return null
+}
+
+// sameCIDR compares two CIDRs as written (after trimming), for the content-match hint.
+export const sameCIDR = (a: string, b: string): boolean => a.trim() !== '' && a.trim() === b.trim()
+
+// The bridge and VLAN a row resolves to for one team -- the same rule as
+// incus.VLANNetwork.parentFor / vlanFor, for the Review step's preview.
+export function resolveVLANRow(r: VLANRowDraft, team: number): { parent: string; vlan?: number } {
+  const base = toInt(r.vlan)
+  return {
+    parent: r.parent.trim().split('{team}').join(String(team)),
+    vlan: base ? base + (team - 1) * (toInt(r.vlanStep) ?? 0) : undefined,
+  }
+}
+
 export interface Draft {
   oneTeamPerHost?: boolean
+  // Incus vlan mode: the content network -> existing bridge mapping (one, shared
+  // by every vlan host) and its default DNS servers (comma separated).
+  vlanRows?: VLANRowDraft[]
+  vlanDNS?: string
   name: string
   kind: Kind
   hosts: HostDraft[]
@@ -197,6 +297,7 @@ export function isHostConnected(h: HostDraft): boolean {
 }
 
 export function isHostPlaced(h: HostDraft): boolean {
+  if (h.networkType === 'vlan') return !!h.storagePool
   return !!h.storagePool && (h.networkType === 'bridge'
     ? h.connection?.discovery.native_bridge_supported !== false
     : !!h.uplink)
@@ -269,9 +370,12 @@ export function draftFromConfig(bc: BuilderConfig): Draft {
       })
     }
   }
+  const vlan = vlanRowsFromConfig(bc.incus_vlan_networks)
   return {
     name: bc.name,
     oneTeamPerHost: bc.incus_one_team_per_host ?? false,
+    vlanRows: vlan.rows,
+    vlanDNS: vlan.dns,
     kind: bc.kind,
     hosts,
     images: [],
@@ -369,7 +473,7 @@ function requestBody(d: Draft): BuilderConfigRequest {
   }
 
   const incus_hosts: IncusHostConfig[] = d.hosts.map((h) => {
-    const placement = { storage_pool: h.storagePool, network_type: h.networkType ?? 'bridge', ovn_uplink_network: (h.networkType ?? 'bridge') === 'bridge' ? undefined : h.uplink, operation_timeout_seconds: h.timeoutSeconds }
+    const placement = { storage_pool: h.storagePool, network_type: h.networkType ?? 'bridge', ovn_uplink_network: (h.networkType ?? 'bridge') === 'ovn' ? h.uplink : undefined, operation_timeout_seconds: h.timeoutSeconds }
     if (h.credentialId)
       return { credential_id: h.credentialId, api_url: '', client_cert_path: '', client_key_path: '', server_cert_pem: '', ...placement }
     return { ...(h.legacy as IncusHostConfig), ...placement }
@@ -379,6 +483,7 @@ function requestBody(d: Draft): BuilderConfigRequest {
     incus_hosts,
     incus_one_team_per_host: d.oneTeamPerHost ?? false,
     incus_host_max_concurrency: d.incusHostMaxConcurrency || undefined,
+    incus_vlan_networks: usesVLAN(d) ? vlanNetworksFromDraft(d) : undefined,
     ...externalAccess,
     incus_images,
     incus_sizes,

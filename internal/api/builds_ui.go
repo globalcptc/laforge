@@ -25,6 +25,7 @@ import (
 	"github.com/globalcptc/laforge/internal/gateway"
 	"github.com/globalcptc/laforge/internal/ghclient"
 	"github.com/globalcptc/laforge/internal/loader"
+	"github.com/globalcptc/laforge/internal/orchestrator"
 )
 
 // buildAndOwningRepository is builds_ui.go's own version of builds.go's
@@ -83,6 +84,15 @@ type teamSummary struct {
 	// AccessChange is the team's queued, running or last-failed open/close
 	// (access_change.go); absent when nothing is in flight.
 	AccessChange *accessChange `json:"access_change,omitempty"`
+	// AccessControl is set only when the team's builder can't open/close its
+	// access (Incus vlan mode): the UI disables Close/Reduce with Reason.
+	AccessControl *accessControlView `json:"access_control,omitempty"`
+}
+
+// accessControlView is a builder's refusal to control access, and why.
+type accessControlView struct {
+	Supported bool   `json:"supported"`
+	Reason    string `json:"reason,omitempty"`
 }
 
 type buildDetail struct {
@@ -94,6 +104,9 @@ type buildDetail struct {
 	// it alongside each team's live access_state/access_override_until.
 	// Absent (nil) if the environment carries none.
 	Access []loader.AccessWindow `json:"access,omitempty"`
+	// AccessControl is set when any team's builder can't open/close access --
+	// the Build Access page's "Access Control Unavailable" banner.
+	AccessControl *accessControlView `json:"access_control,omitempty"`
 	// Commit + builder facts for the build header, resolved best-effort from
 	// the build's content_revision and configured_build. Empty when a hop
 	// can't be resolved (e.g. a build with no configured build behind it).
@@ -178,7 +191,16 @@ func (s *Server) handleGetBuild(w http.ResponseWriter, r *http.Request) {
 			if objs == nil {
 				objs = []objectView{}
 			}
-			detail.Teams = append(detail.Teams, teamSummary{Team: tm, Objects: objs, AccessChange: changes[tm.TeamNumber]})
+			summary := teamSummary{Team: tm, Objects: objs, AccessChange: changes[tm.TeamNumber]}
+			if build.ConfiguredBuildID.Valid {
+				if ok, reason := orchestrator.AccessControlForBuild(r.Context(), s.Pool, build.ID, strconv.Itoa(int(tm.TeamNumber))); !ok {
+					summary.AccessControl = &accessControlView{Reason: reason}
+					if detail.AccessControl == nil {
+						detail.AccessControl = &accessControlView{Reason: reason}
+					}
+				}
+			}
+			detail.Teams = append(detail.Teams, summary)
 		}
 		writeJSON(w, http.StatusOK, detail)
 	})

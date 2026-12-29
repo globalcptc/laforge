@@ -80,6 +80,7 @@ type Kind =
   | 'closing'
   | 'open_failed'
   | 'close_failed'
+  | 'not_enforced'
   | 'booting'
   | 'healthy'
   | 'late'
@@ -163,6 +164,8 @@ const STYLES: Record<Kind, { icon: LucideIcon; anim?: Anim; tone: BadgeProps['to
   closing: { icon: Lock, anim: 'pulse', tone: 'warning', label: 'Closing' },
   open_failed: { icon: ShieldAlert, tone: 'danger', label: 'Open Failed' },
   close_failed: { icon: ShieldAlert, tone: 'danger', label: 'Close Failed' },
+  // The builder can't firewall this team (Incus on existing VLAN bridges).
+  not_enforced: { icon: ShieldOff, tone: 'neutral', label: 'Not Enforced' },
   booting: { icon: Power, anim: 'pulse', tone: 'sky', label: 'Booting' },
   // Resting-good agent state: still. Late/missing need attention: animated.
   healthy: { icon: CircleCheck, tone: 'success', label: 'Agent Healthy' },
@@ -231,6 +234,7 @@ const STATUS_DESC: Partial<Record<Kind, string>> = {
   closing: 'Closing is queued or running on the builder; the team flips to Closed when it finishes.',
   open_failed: 'The last attempt to open this team failed; it is still closed.',
   close_failed: 'The last attempt to close this team failed; it is still open.',
+  not_enforced: "This team's builder can't open or close access (existing VLAN bridges); control it on the upstream switch or firewall.",
   booting: 'Instance is up; no agent heartbeat yet.',
   healthy: 'Agent checked in within the window.',
   late: 'Agent is overdue for a check-in.',

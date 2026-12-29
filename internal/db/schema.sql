@@ -182,6 +182,7 @@ CREATE TABLE public.builder_config (
     max_concurrency integer DEFAULT 0 NOT NULL,
     microcloud_cluster_group text DEFAULT 'default'::text NOT NULL,
     incus_host_max_concurrency integer DEFAULT 0 NOT NULL,
+    incus_vlan_networks jsonb DEFAULT '{}'::jsonb NOT NULL,
     CONSTRAINT builder_config_kind_check CHECK ((kind = ANY (ARRAY['fake'::text, 'incus'::text, 'microcloud'::text, 'aws'::text, 'openstack'::text])))
 );
 --
