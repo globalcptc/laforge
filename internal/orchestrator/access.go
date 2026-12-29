@@ -148,6 +148,21 @@ func ReconcileAccess(ctx context.Context, pool *pgxpool.Pool, buildID pgtype.UUI
 			continue // one is already in flight; don't pile on
 		}
 
+		// A builder that can't firewall this team (Incus vlan mode) never gets a
+		// close it can only fail: leave the team open and say so once.
+		if want == "closed" {
+			if ok, reason := AccessControlForBuild(ctx, pool, buildID, teamStr); !ok {
+				if noteAccessUnsupported(buildID) {
+					q.CreateEvent(ctx, db.CreateEventParams{
+						BuildID: buildID, Kind: "access.unsupported",
+						Message: "access schedule not enforced: " + reason,
+						Payload: []byte("{}"),
+					})
+				}
+				continue
+			}
+		}
+
 		kind := "close_access"
 		if want == "open" {
 			kind = "open_access"

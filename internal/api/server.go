@@ -310,9 +310,11 @@ func (s *Server) routes() {
 
 	mux.HandleFunc("GET /builder-configs", s.handleListBuilderConfigs)
 	mux.HandleFunc("GET /builder-configs/{name}", s.handleGetBuilderConfig)
+	mux.HandleFunc("POST /builder-config-vlan-check", s.handleVLANCheck)
 	mux.HandleFunc("GET /builder-configs/{name}/available-images", s.handleListBuilderConfigImages)
 	mux.HandleFunc("GET /builder-configs/{name}/stats", s.handleGetBuilderConfigStats)
 	mux.HandleFunc("GET /builder-configs/{name}/usage", s.handleGetBuilderConfigUsage)
+	mux.HandleFunc("GET /content-networks", s.handleListContentNetworks)
 	mux.HandleFunc("POST /builder-configs/{name}", s.handleCreateBuilderConfig)
 	mux.HandleFunc("PUT /builder-configs/{name}", s.handleUpdateBuilderConfig)
 	mux.HandleFunc("DELETE /builder-configs/{name}", s.handleDeleteBuilderConfig)

@@ -66,6 +66,10 @@ type builderConfigRequest struct {
 	IncusOperationTimeoutSeconds int32                     `json:"incus_operation_timeout_seconds,omitempty"`
 	IncusImages                  map[string]incus.ImageRef `json:"incus_images,omitempty"`
 	IncusSizes                   map[string]incus.SizeSpec `json:"incus_sizes,omitempty"`
+	// IncusVlanNetworks maps content networks onto pre-existing host bridges
+	// and VLANs, for incus_hosts entries with network_type "vlan". Kind "incus"
+	// only.
+	IncusVlanNetworks *incus.VLANNetworks `json:"incus_vlan_networks,omitempty"`
 	// IncusHosts is only meaningful for kind "incus" -- one pool member
 	// per entry. Ignored (and left empty) for every other kind.
 	IncusHosts []incus.HostConfig `json:"incus_hosts,omitempty"`
@@ -195,8 +199,20 @@ func (req builderConfigRequest) validate(pool *pgxpool.Pool) (db.CreateBuilderCo
 	if incusHostMaxConcurrency > 0 && req.Kind != "incus" {
 		return db.CreateBuilderConfigParams{}, errors.New("incus_host_max_concurrency is only supported by the Incus builder")
 	}
+	var vlanNetworks json.RawMessage
+	if req.IncusVlanNetworks != nil && len(req.IncusVlanNetworks.Networks)+len(req.IncusVlanNetworks.DNSServers) > 0 {
+		if req.Kind != "incus" {
+			return db.CreateBuilderConfigParams{}, errors.New("incus_vlan_networks is only supported by the Incus builder")
+		}
+		raw, err := json.Marshal(req.IncusVlanNetworks)
+		if err != nil {
+			return db.CreateBuilderConfigParams{}, err
+		}
+		vlanNetworks = raw
+	}
 	params := db.CreateBuilderConfigParams{
 		Kind:                    req.Kind,
+		IncusVlanNetworks:       vlanNetworks,
 		IncusOneTeamPerHost:     req.IncusOneTeamPerHost,
 		MicrocloudPublicAccess:  publicAccess,
 		AwsConfig:               awsConfig,
@@ -254,7 +270,16 @@ func (req builderConfigRequest) validate(pool *pgxpool.Pool) (db.CreateBuilderCo
 	if params.Kind == "aws" || params.Kind == "openstack" {
 		return params, nil
 	}
-	if _, err := builderconfig.Resolve(pool, db.BuilderConfig{
+	if _, err := builderconfig.Resolve(pool, paramsRow(params)); err != nil {
+		return db.CreateBuilderConfigParams{}, err
+	}
+	return params, nil
+}
+
+// paramsRow is a not-yet-saved config as the row builderconfig.Resolve takes,
+// for validating a request with the exact resolution real deploys use.
+func paramsRow(params db.CreateBuilderConfigParams) db.BuilderConfig {
+	return db.BuilderConfig{
 		Name: "(validation)", Kind: params.Kind,
 		IncusApiUrl: params.IncusApiUrl, IncusClientCertPath: params.IncusClientCertPath,
 		IncusClientKeyPath: params.IncusClientKeyPath, IncusServerCertPem: params.IncusServerCertPem,
@@ -263,12 +288,10 @@ func (req builderConfigRequest) validate(pool *pgxpool.Pool) (db.CreateBuilderCo
 		IncusImages:                  params.IncusImages, IncusSizes: params.IncusSizes,
 		IncusHosts: params.IncusHosts, IncusCredentialID: params.IncusCredentialID,
 		IncusOneTeamPerHost:    params.IncusOneTeamPerHost,
+		IncusVlanNetworks:      params.IncusVlanNetworks,
 		IncusProject:           params.IncusProject,
 		MicrocloudPublicAccess: params.MicrocloudPublicAccess,
-	}); err != nil {
-		return db.CreateBuilderConfigParams{}, err
 	}
-	return params, nil
 }
 
 // verifyImages checks, through each host's own API, that every image the
@@ -475,6 +498,7 @@ func (s *Server) handleUpdateBuilderConfig(w http.ResponseWriter, r *http.Reques
 		MicrocloudClusterGroup:  params.MicrocloudClusterGroup,
 		MaxConcurrency:          params.MaxConcurrency,
 		IncusHostMaxConcurrency: params.IncusHostMaxConcurrency,
+		IncusVlanNetworks:       params.IncusVlanNetworks,
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

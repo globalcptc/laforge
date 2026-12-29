@@ -1,12 +1,14 @@
 import { useState } from 'react'
 import { PublicNICSettings } from './PublicNICSettings'
-import type { MicrocloudPublicAccess } from '../../api/types'
+import type { BuilderConfigRequest, MicrocloudPublicAccess } from '../../api/types'
+import { VLANNetworksCard } from './VLANNetworksCard'
 import { AlertTriangle, Boxes, FolderTree, Gauge, Globe, HardDrive, Network, Plus, Server, X } from 'lucide-react'
 import { api, ApiError } from '../../api/client'
 import { builderConnectionPath } from '../../api/hooks'
 import type { BuilderConnection, ProjectInfo } from '../../api/types'
 import { Button, Field, Input, Select, Slider, Spinner } from '../../ui'
-import { TIMEOUT_OPTIONS, uplinkCandidates, type HostDraft, type Kind } from './model'
+import { TIMEOUT_OPTIONS, uplinkCandidates, type HostDraft, type Kind, type VLANRowDraft } from './model'
+import type { IncusNetworkType } from '../../api/types'
 
 export function StepPlacement({
   kind,
@@ -26,7 +28,15 @@ export function StepPlacement({
   onMaxConcurrencyChange,
   incusHostMaxConcurrency,
   onIncusHostMaxConcurrencyChange,
+  vlanRows,
+  vlanDNS,
+  onVLANChange,
+  buildRequest,
 }: {
+  vlanRows: VLANRowDraft[]
+  vlanDNS: string
+  onVLANChange: (patch: { vlanRows?: VLANRowDraft[]; vlanDNS?: string }) => void
+  buildRequest: () => BuilderConfigRequest
   kind: Kind
   oneTeamPerHost: boolean
   onPlacementPolicyChange: (value: boolean) => void
@@ -101,11 +111,13 @@ export function StepPlacement({
           )}
 
           {kind === 'incus' && <Field label="Deployment networking" hint="Choose how this host connects the VMs in each deployment subnet.">
-            <Select value={h.networkType ?? 'bridge'} onChange={(e) => update(i, { networkType: e.target.value as 'bridge' | 'ovn' })}>
+            <Select value={h.networkType ?? 'bridge'} onChange={(e) => update(i, { networkType: e.target.value as IncusNetworkType })}>
               <option value="bridge">Native bridges — host routing and NAT</option>
               <option value="ovn">OVN — isolated logical networks</option>
+              <option value="vlan">VLAN (existing bridges) — site switches carry each team network</option>
             </Select>
             {(h.networkType ?? 'bridge') === 'bridge' && <BridgeNotes host={h} />}
+            {h.networkType === 'vlan' && <VLANNotes />}
           </Field>}
           {h.connection || kind === 'microcloud' ? (
             <div className="grid gap-4 sm:grid-cols-2">
@@ -120,7 +132,7 @@ export function StepPlacement({
               >
 <PoolInput host={h} onChange={(storagePool) => update(i, { storagePool })} />
               </Field>
-              {(kind === 'microcloud' || (h.networkType ?? 'bridge') !== 'bridge') && (<Field
+              {(kind === 'microcloud' || h.networkType === 'ovn') && (<Field
                 label={
                   <span className="flex items-center gap-1.5">
                     <Network size={12} /> OVN uplink network
@@ -135,7 +147,7 @@ export function StepPlacement({
           ) : (
             <div className="text-sm text-fg-muted">
               This host uses its saved settings -- storage pool <span className="font-mono text-fg">{h.storagePool || '(default)'}</span>, uplink{' '}
-              <span className="font-mono text-fg">{(h.networkType ?? 'bridge') === 'bridge' ? 'native bridges (no uplink needed)' : h.uplink || '(none)'}</span>. Connect it with a token to choose from the server's own list.
+              <span className="font-mono text-fg">{(h.networkType ?? 'bridge') === 'bridge' ? 'native bridges (no uplink needed)' : h.networkType === 'vlan' ? 'existing VLAN bridges (no uplink needed)' : h.uplink || '(none)'}</span>. Connect it with a token to choose from the server's own list.
             </div>
           )}
 
@@ -152,6 +164,10 @@ export function StepPlacement({
           </div>
         </div>
       ))}
+
+      {kind === 'incus' && hosts.some((h) => h.networkType === 'vlan') && (
+        <VLANNetworksCard rows={vlanRows} dns={vlanDNS} hosts={hosts} onChange={onVLANChange} buildRequest={buildRequest} />
+      )}
 
       {/* MicroCloud cluster group: LaForge targets this group and lets LXD
           schedule across its members -- it never picks a member itself. */}
@@ -432,6 +448,18 @@ function PoolInput({ host, onChange }: { host: HostDraft; onChange: (pool: strin
 function networkLabel(network: import('../../api/types').NetworkInfo | undefined): string {
   if (!network) return 'type unknown'
   return [network.type, network.managed ? 'managed' : 'host interface', network.config?.['ipv4.address']].filter(Boolean).join(' · ')
+}
+
+function VLANNotes() {
+  return (
+    <div className="mt-2 text-xs text-fg-muted">
+      <p>Guests attach to bridges that already exist on this host (one per VLAN, or a VLAN-aware trunk), mapped in VLAN Networks below. LaForge never creates or deletes them.</p>
+      <p className="mt-1 text-warning">
+        LaForge can&apos;t firewall these networks: <span className="font-mono">visible_from</span>, <span className="font-mono">ports:</span> and team isolation are
+        enforced by the switches and upstream firewall, <span className="font-mono">public:</span> ports are refused, and access can&apos;t be closed from LaForge.
+      </p>
+    </div>
+  )
 }
 
 function BridgeNotes({ host }: { host: HostDraft }) {

@@ -47,6 +47,9 @@ func (b *Builder) externalPortRange() (min, max int) {
 // exactly the previous per-team-window behaviour. PATCH merges devices by key,
 // so this is idempotent per instance.
 func (b *Builder) ConfigureExternalAccess(ctx context.Context, team string, hosts []builder.ExternalHost) ([]builder.ExternalEndpoint, error) {
+	if b.Config.NetworkMode() == NetworkModeVLAN {
+		return nil, fmt.Errorf("%w: public: ports cannot be published by LaForge on existing VLAN bridges; publish them with NAT on the upstream router or firewall", builder.ErrPermanentConfig)
+	}
 	if b.Config.NetworkMode() != "bridge" {
 		return nil, fmt.Errorf("Incus NAT proxy forwarding requires native bridge networking; select bridge mode and rebuild the deployment")
 	}

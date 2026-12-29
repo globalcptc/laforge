@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -287,5 +288,38 @@ func TestIncusBridgePlacementConfig(t *testing.T) {
 	row.IncusHosts, _ = json.Marshal([]incus.HostConfig{b})
 	if _, err := Resolve(nil, row); err == nil {
 		t.Fatal("unknown network type accepted")
+	}
+}
+
+func TestIncusVLANPlacementConfig(t *testing.T) {
+	ca, err := agentpki.GenerateCA("vlan-config-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	certPath, keyPath := filepath.Join(dir, "client.crt"), filepath.Join(dir, "client.key")
+	os.WriteFile(certPath, ca.CertPEM, 0600)
+	os.WriteFile(keyPath, ca.KeyPEM, 0600)
+	a := incus.HostConfig{APIURL: "https://host-a.invalid:8443", ClientCertPath: certPath, ClientKeyPath: keyPath, ServerCertPEM: string(ca.CertPEM), NetworkType: "vlan"}
+	b := a
+	b.APIURL = "https://alias-for-host-a.invalid:8443"
+	encoded, _ := json.Marshal([]incus.HostConfig{a, b})
+	row := db.BuilderConfig{Name: "vlans", Kind: "incus", IncusHosts: encoded}
+	if _, err := Resolve(nil, row); err == nil || !strings.Contains(err.Error(), "incus_vlan_networks") {
+		t.Fatalf("vlan host without a mapping: %v", err)
+	}
+	row.IncusVlanNetworks = []byte(`{"dns_servers":["10.200.0.53"],"networks":{"corp":{"cidr":"10.0.1.0/24","parent":"br-trunk","vlan":110,"vlan_step":100}}}`)
+	resolved, err := Resolve(nil, row)
+	if err != nil {
+		// vlan mode doesn't force one team per host, so the same server twice is allowed.
+		t.Fatal(err)
+	}
+	pool := resolved.(*incuspool.Pool)
+	if pool.Hosts[1].Config.NetworkMode() != incus.NetworkModeVLAN || pool.Hosts[1].Config.VLANNetworks.Networks["corp"].VLAN != 110 {
+		t.Fatalf("vlan config lost: %+v", pool.Hosts[1].Config)
+	}
+	row.IncusVlanNetworks = []byte(`{"networks":{"corp":{"cidr":"10.0.1.0/24","parent":"br-trunk","vlan":9999}}}`)
+	if _, err := Resolve(nil, row); err == nil {
+		t.Fatal("out-of-range vlan accepted")
 	}
 }

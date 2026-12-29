@@ -258,6 +258,15 @@ func (s *Server) handleSetTeamAccess(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	teamStr := strconv.FormatInt(int64(teamNum), 10)
 
+	// A builder that can't firewall this team (Incus vlan mode) refuses a close
+	// up front -- no override, no task that can only fail.
+	if req.Action == "close" || req.Action == "reduce" {
+		if ok, reason := orchestrator.AccessControlForBuild(r.Context(), s.Pool, build.ID, teamStr); !ok {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": reason, "code": "access_control_unsupported"})
+			return
+		}
+	}
+
 	switch req.Action {
 	case "open", "close":
 		dir, kind := "open", "open_access"

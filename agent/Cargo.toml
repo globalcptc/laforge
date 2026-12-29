@@ -49,6 +49,12 @@ portable-pty = "0.8"
 # approximates, and immune to the clock/timezone skew that stops a boot task.
 # Windows-only; pure FFI via windows-sys (no C toolchain), so the windows-gnu
 # cross-compile stays clean.
+# vlan network mode: the container supervisor configures its own static
+# network over raw rtnetlink (netsetup.rs). libc is already in the tree
+# transitively; Linux-only.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.7"
 

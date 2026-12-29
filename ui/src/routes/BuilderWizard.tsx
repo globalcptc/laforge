@@ -16,6 +16,8 @@ import {
   isHostPlaced,
   sizesFromConfig,
   toRequest,
+  usesVLAN,
+  cidrProblem,
   type Draft,
   type Kind,
 } from '../components/builder-wizard/model'
@@ -88,6 +90,18 @@ function EditorSection({ title, description, children }: { title: string; descri
 // cloudBlocker validates a cloud builder's image/size maps: at least one of
 // each, every row complete, no duplicate names. Blank rows are ignored (and
 // dropped on save).
+// vlanBlocker: an Incus builder with VLAN hosts needs a complete mapping.
+function vlanBlocker(d: Draft): string | null {
+  if (!usesVLAN(d)) return null
+  const rows = d.vlanRows ?? []
+  if (rows.length === 0) return 'Map at least one network to an existing bridge in VLAN Networks.'
+  if (rows.some((r) => !r.network.trim() || !r.parent.trim())) return 'Every VLAN network needs a network name and a parent bridge.'
+  const badCIDR = rows.find((r) => cidrProblem(r.cidr))
+  if (badCIDR) return `VLAN network ${badCIDR.network}: ${cidrProblem(badCIDR.cidr)}.`
+  if (new Set(rows.map((r) => r.network.trim())).size !== rows.length) return 'Two VLAN rows map the same network.'
+  return null
+}
+
 function cloudBlocker(d: Draft): string | null {
   if (d.kind === 'aws' && !d.awsCredentialId) return 'Connect an AWS access key first.'
   const imgs = d.images.filter((i) => i.name || i.fingerprint)
@@ -244,7 +258,9 @@ export function BuilderWizard() {
   const blocker: Record<StepId, string | null> = {
     type: !draft.name ? 'Name the builder first.' : !NAME_PATTERN.test(draft.name) ? 'Fix the name first.' : null,
     connect: draft.hosts.length === 0 || !draft.hosts.every(hostReady) ? 'Connect every server first.' : null,
-    placement: !draft.hosts.every(isHostPlaced) ? 'Choose storage and supported networking for every server.' : null,
+    placement: !draft.hosts.every(isHostPlaced)
+      ? 'Choose storage and supported networking for every server.'
+      : vlanBlocker(draft),
     images: draft.images.some((i) => !i.name)
       ? 'Every offered image needs a name.'
       : draft.images.some((i) => i.source === 'snapshot' && (!i.instance || !i.snapshot))
@@ -331,6 +347,10 @@ export function BuilderWizard() {
             onMaxConcurrencyChange={(maxConcurrency) => setDraft((d) => ({ ...d, maxConcurrency }))}
             incusHostMaxConcurrency={draft.incusHostMaxConcurrency ?? 0}
             onIncusHostMaxConcurrencyChange={(incusHostMaxConcurrency) => setDraft((d) => ({ ...d, incusHostMaxConcurrency }))}
+            vlanRows={draft.vlanRows ?? []}
+            vlanDNS={draft.vlanDNS ?? ''}
+            onVLANChange={(patch) => setDraft((d) => ({ ...d, ...patch }))}
+            buildRequest={() => toRequest(draft)}
             externalAccessIp={draft.externalAccessIp}
             externalPortMin={draft.externalPortMin}
             externalPortMax={draft.externalPortMax}

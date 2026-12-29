@@ -14,6 +14,7 @@ import type {
   AdHocTarget,
   AgentHeartbeat,
   BuilderStats,
+  ContentNetworks,
   BuilderUsage,
   BuildReadiness,
   Build,
@@ -1184,6 +1185,15 @@ export function useBuilderUsage(name: string | undefined) {
     queryFn: () => api.get(`/builder-configs/${encodeURIComponent(name ?? '')}/usage`),
     enabled: !!name,
     refetchInterval: 30_000,
+  })
+}
+
+// Content networks the environments in the content repos use (VLAN Networks
+// card suggestions). Independent of any builder, so a new one gets them too.
+export function useContentNetworks() {
+  return useQuery<ContentNetworks>({
+    queryKey: ['content-networks'],
+    queryFn: () => api.get('/content-networks'),
   })
 }
 

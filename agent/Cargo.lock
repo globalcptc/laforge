@@ -340,6 +340,7 @@ name = "laforge-agent"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "libc",
  "portable-pty",
  "regex",
  "ring",

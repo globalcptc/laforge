@@ -287,6 +287,11 @@ func bridgeAddressCIDR(cidr string) (string, error) {
 }
 
 func (b *Builder) DestroyNetwork(ctx context.Context, team, externalRef string) error {
+	// A pre-existing site bridge (vlan mode) belongs to the operator: never
+	// delete, patch or un-ACL it, whatever mode this builder is in now.
+	if isVLANRef(externalRef) {
+		return nil
+	}
 	// A peered OVN network can't be deleted while its peers exist, and its ACL
 	// can't be deleted while attached -- tear down the visible_from fabric
 	// (ConfigureNetworkAccess's peers + ACL) first. Best-effort: a missing
@@ -335,7 +340,12 @@ func (b *Builder) DeployHost(ctx context.Context, spec builder.HostSpec) (string
 		}
 	}
 	viaISO := win || len(agentBinary) > 0
-	return b.deployInstance(ctx, spec.ExternalName, spec.DisplayName, spec.Team, spec.Network, spec.NetworkDisplayName, spec.Address, instanceType, img, size, spec.DiskGB, nesting, cloudInit, viaISO, agentBinary, agentFile, spec.Priority)
+	// In vlan mode a Windows guest always needs the config drive, even with
+	// agent delivery off: it carries the guest's static network-config.
+	if win && b.Config.NetworkMode() == NetworkModeVLAN {
+		viaISO = true
+	}
+	return b.deployInstanceNet(ctx, spec.ExternalName, spec.DisplayName, spec.Team, spec.Network, spec.NetworkDisplayName, spec.Address, guestNet{name: spec.NetworkName, cidr: spec.NetworkCIDR}, instanceType, img, size, spec.DiskGB, nesting, cloudInit, viaISO, agentBinary, agentFile, spec.Priority)
 }
 
 // deployComposeHost deploys the machine a compose container's project runs on:
@@ -359,7 +369,7 @@ func (b *Builder) deployComposeHost(ctx context.Context, spec builder.ContainerS
 	// A compose host is always this Linux docker-base container, so its agent is
 	// delivered by cloud-init over the lxd socket (never the ISO path; no embed).
 	cloudInit := agentUserData(spec.AgentDownloadURL, "linux", "")
-	return b.deployInstance(ctx, spec.ExternalName, spec.DisplayName, spec.Team, spec.Network, spec.NetworkDisplayName, spec.Address, "container", ImageRef{Alias: builder.DockerBaseAlias}, size, spec.DiskGB, true, cloudInit, false, nil, "", spec.Priority)
+	return b.deployInstanceNet(ctx, spec.ExternalName, spec.DisplayName, spec.Team, spec.Network, spec.NetworkDisplayName, spec.Address, guestNet{name: spec.NetworkName, cidr: spec.NetworkCIDR}, "container", ImageRef{Alias: builder.DockerBaseAlias}, size, spec.DiskGB, true, cloudInit, false, nil, "", spec.Priority)
 }
 
 // laforgeAgentPath is where the LaForge agent is planted inside a native OCI
@@ -420,7 +430,23 @@ func (b *Builder) DeployContainer(ctx context.Context, spec builder.ContainerSpe
 	}
 
 	devices := map[string]interface{}{}
-	if spec.Network != "" {
+	vlanMode := spec.Network != "" && b.Config.NetworkMode() == NetworkModeVLAN
+	if vlanMode {
+		// No Incus DHCP on a site bridge and no cloud-init in an OCI image: the
+		// agent (the container's entrypoint) sets the static address itself, so
+		// a container without it would come up on the wrong IP -- refuse.
+		if len(spec.AgentBinary) == 0 {
+			return "", fmt.Errorf("%w: container %s is on a vlan network, where the LaForge agent sets its static address; turn agent delivery on, or make it a compose container", builder.ErrPermanentConfig, spec.ExternalName)
+		}
+		seg, nic, _, err := b.vlanGuest(spec.ExternalName, spec.Team, guestNet{name: spec.NetworkName, cidr: spec.NetworkCIDR}, spec.Address)
+		if err != nil {
+			return "", err
+		}
+		for k, v := range agentNetworkEnv(seg, spec.Address) {
+			config["environment."+k] = v
+		}
+		devices["eth0"] = nic
+	} else if spec.Network != "" {
 		nic := map[string]string{"type": "nic", "network": networkName(spec.NetworkDisplayName, spec.Network)}
 		if spec.Address != "" {
 			nic["ipv4.address"] = spec.Address
@@ -461,6 +487,14 @@ func (b *Builder) DeployContainer(ctx context.Context, spec builder.ContainerSpe
 	done()
 	if err != nil {
 		return name, err
+	}
+	if vlanMode {
+		done := builder.StartPhase(ctx, "network_setup")
+		err := b.awaitAgentNetwork(ctx, name)
+		done()
+		if err != nil {
+			return name, err
+		}
 	}
 	return name, nil
 }
@@ -527,10 +561,29 @@ const teamConfigKey = "user.laforge_team"
 // so the runner can show where a slow deploy's time went. priority orders the
 // admission queue (see admission.go).
 func (b *Builder) deployInstance(ctx context.Context, externalName, displayName, team, network, networkDisplayName, address, instanceType string, img ImageRef, size SizeSpec, diskGB int, nesting bool, cloudInit string, cloudInitViaISO bool, agentBinary []byte, agentFile string, priority int) (string, error) {
+	return b.deployInstanceNet(ctx, externalName, displayName, team, network, networkDisplayName, address, guestNet{}, instanceType, img, size, diskGB, nesting, cloudInit, cloudInitViaISO, agentBinary, agentFile, priority)
+}
+
+// guestNet is the content network a guest attaches to, by its content name and
+// CIDR -- what vlan mode needs to resolve the bridge and write a static address.
+type guestNet struct{ name, cidr string }
+
+func (b *Builder) deployInstanceNet(ctx context.Context, externalName, displayName, team, network, networkDisplayName, address string, gnet guestNet, instanceType string, img ImageRef, size SizeSpec, diskGB int, nesting bool, cloudInit string, cloudInitViaISO bool, agentBinary []byte, agentFile string, priority int) (string, error) {
 	if err := validateInstanceNameBudget(b.Client.Project); err != nil {
 		return "", err
 	}
 	name := instanceName(displayName, externalName, b.Client.Project)
+
+	// vlan mode: resolve the guest's bridge segment and its static address
+	// before taking an admission slot, so a mapping error fails fast.
+	var siteNIC map[string]string
+	networkConfig := ""
+	if network != "" && b.Config.NetworkMode() == NetworkModeVLAN {
+		var err error
+		if _, siteNIC, networkConfig, err = b.vlanGuest(externalName, team, gnet, address); err != nil {
+			return "", err
+		}
+	}
 
 	release, err := b.admit(ctx, priority)
 	if err != nil {
@@ -556,6 +609,10 @@ func (b *Builder) deployInstance(ctx context.Context, externalName, displayName,
 		// Linux: cloud-init reads user-data from the /dev/lxd/sock
 		// datasource, so setting the config key is enough.
 		config["cloud-init.user-data"] = cloudInit
+	}
+	if networkConfig != "" && !cloudInitViaISO {
+		// The same datasource serves network-config (vlan mode's static address).
+		config["cloud-init.network-config"] = networkConfig
 	}
 	if size.CPU != "" {
 		config["limits.cpu"] = size.CPU
@@ -593,6 +650,9 @@ func (b *Builder) deployInstance(ctx context.Context, externalName, displayName,
 			nic["ipv4.address"] = address
 		}
 		devices["eth0"] = nic
+		if siteNIC != nil {
+			devices["eth0"] = siteNIC
+		}
 	}
 	if diskGB > 0 {
 		// "type" is required on every Incus device, root disks included --
@@ -606,14 +666,14 @@ func (b *Builder) deployInstance(ctx context.Context, externalName, displayName,
 		devices["root"] = map[string]string{"type": "disk", "path": "/", "pool": b.Config.storagePoolOrDefault(), "size": fmt.Sprintf("%dGB", diskGB)}
 	}
 
-	if cloudInit != "" && cloudInitViaISO {
+	if (cloudInit != "" || networkConfig != "") && cloudInitViaISO {
 		// The user-data (and, when embedding, the agent binary itself) is
 		// delivered as a NoCloud config-drive ISO attached to the instance
 		// (imported as a custom volume first -- see configdrive.go). Windows
 		// always takes this path (cloudbase-init can't read the LXD socket);
 		// Linux takes it when the agent binary is embedded.
 		done := builder.StartPhase(ctx, "config_drive")
-		iso, err := buildCidataISO(name, cloudInit, agentBinary, agentFile)
+		iso, err := buildCidataISOWithNetwork(name, cloudInit, networkConfig, agentBinary, agentFile)
 		if err != nil {
 			done()
 			return name, fmt.Errorf("building config drive for %s: %w", name, err)

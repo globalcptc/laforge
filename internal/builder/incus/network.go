@@ -13,6 +13,9 @@ import (
 
 func (b *Builder) DeployNetwork(ctx context.Context, spec builder.NetworkSpec) (string, error) {
 	mode := b.Config.NetworkMode()
+	if mode == NetworkModeVLAN {
+		return b.deployVLANNetwork(ctx, spec)
+	}
 	if mode != "bridge" && mode != "ovn" {
 		return "", fmt.Errorf("unsupported Incus network type %q", mode)
 	}

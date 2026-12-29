@@ -56,6 +56,10 @@ type NetworkSpec struct {
 	DisplayName  string // "t<team><network>", for a readable hoster name -- see incus.networkName
 	Team         string
 	CIDR         string
+	// Name is the content network's own name ("corp"), for a builder that maps
+	// content networks onto pre-existing site networks by name (the Incus
+	// builder's vlan mode). Advisory: the others ignore it.
+	Name string
 	// VPCCIDR is the environment's overall address space (Environment.CIDR):
 	// the supernet every network fits inside. A cloud builder that hosts a whole
 	// team in one VPC (AWS) creates that VPC with exactly this CIDR and carves
@@ -105,12 +109,18 @@ type HostSpec struct {
 	// readable name DeployNetwork gave it (see incus.networkName) rather
 	// than a hash. Advisory, like DisplayName.
 	NetworkDisplayName string
-	Address            string
-	OS                 string
-	Size               string
-	DiskGB             int
-	TCPPorts           []string
-	UDPPorts           []string
+	// NetworkName and NetworkCIDR are the content network's own name and CIDR,
+	// for a builder that must configure the guest's static address itself
+	// (Incus vlan mode: no hoster DHCP on a pre-existing bridge). Advisory:
+	// builders that address guests through their own DHCP ignore them.
+	NetworkName string
+	NetworkCIDR string
+	Address     string
+	OS          string
+	Size        string
+	DiskGB      int
+	TCPPorts    []string
+	UDPPorts    []string
 	// AgentDownloadURL is the one-time-token URL the fresh instance fetches its
 	// own agent binary from on first boot (agentdelivery.Delivery.DownloadURL).
 	// Agents aren't baked into images -- this is how a host installs and starts
@@ -203,6 +213,7 @@ func (s ContainerSpec) ComposeHostSpec() HostSpec {
 	return HostSpec{
 		ExternalName: s.ExternalName, DisplayName: s.DisplayName, Team: s.Team,
 		Network: s.Network, NetworkDisplayName: s.NetworkDisplayName, Address: s.Address,
+		NetworkName: s.NetworkName, NetworkCIDR: s.NetworkCIDR,
 		OS: ComposeHostImage, Size: s.Size, DiskGB: s.DiskGB,
 		TCPPorts: s.TCPPorts, UDPPorts: s.UDPPorts,
 		AgentDownloadURL: s.AgentDownloadURL,
@@ -226,6 +237,8 @@ type ContainerSpec struct {
 	Team               string
 	Network            string
 	NetworkDisplayName string // see HostSpec.NetworkDisplayName
+	NetworkName        string // see HostSpec.NetworkName
+	NetworkCIDR        string // see HostSpec.NetworkCIDR
 	Address            string
 	// ComposeHost marks a container that runs a Docker Compose project rather
 	// than one image. The builder gives it a Docker-capable Linux machine --

@@ -14,6 +14,7 @@ Use it for standalone Incus servers. A clustered MicroCloud/LXD deployment uses 
 - [Permissions](#permissions)
 - [Connecting it to LaForge](#connecting-it-to-laforge)
 - [Builder settings](#builder-settings)
+- [VLAN networks (existing bridges)](#vlan-networks-existing-bridges)
 - [The docker base image](#the-docker-base-image)
 - [Limits and troubleshooting](#limits-and-troubleshooting)
 
@@ -26,7 +27,7 @@ hash so builds never collide.
 
 | Content | On Incus |
 | --- | --- |
-| `network:` | A native managed bridge with host routing, DHCP and IPv4 NAT, one per deployment subnet. Legacy OVN mode creates logical networks through an OVN uplink. IPv4 only. |
+| `network:` | A native managed bridge with host routing, DHCP and IPv4 NAT, one per deployment subnet. Legacy OVN mode creates logical networks through an OVN uplink. In [VLAN mode](#vlan-networks-existing-bridges) nothing is created: guests attach to a bridge that already exists on the host. IPv4 only. |
 | `host:` | A system container, or a VM when the builder image is marked VM (Windows always is), with a NIC on the team's network at its `last_octet` address. The agent arrives through cloud-init (Linux) or a NoCloud config-drive ISO imported as a custom storage volume (Windows). |
 | `container:` with `image:` | A native OCI application container pulled straight from the registry, with the LaForge agent pushed in as its entrypoint. |
 | `container:` with `compose:` | A nesting system container booted from the builder's [docker base image](#the-docker-base-image), with the agent delivered by cloud-init. |
@@ -161,7 +162,8 @@ A token is single-use and expires; if enrollment fails, generate a new one.
 
 | Setting | Per | What it is |
 | --- | --- | --- |
-| Hosts | builder | One entry per Incus server: its connection (from enrollment), storage pool, `network_type` (`bridge` or `ovn`), optional OVN uplink, and operation timeout. |
+| Hosts | builder | One entry per Incus server: its connection (from enrollment), storage pool, `network_type` (`bridge`, `ovn` or `vlan`), optional OVN uplink, and operation timeout. |
+| VLAN networks | builder | `incus_vlan_networks`: for `vlan` hosts, the networks environments may use, each with its site subnet (CIDR) and the existing bridge (and VLAN) it's on. One list shared by every `vlan` host. See [VLAN networks](#vlan-networks-existing-bridges). |
 | One team per configured host | builder | `incus_one_team_per_host`: at most one team per host **within a build**. Rejects insufficient capacity and duplicate endpoint/server identities; does not reserve hosts across separate builds. |
 | Images | builder | Content `os:` names (and `compose-host`, optionally) mapped to an image (alias + simplestreams server, or a fingerprint already on every host) or to an instance snapshot to copy (see [Images or snapshots](#images-or-snapshots)); mark VM images (Windows) as VM. |
 | Sizes | builder | Content `size:` names mapped to `limits.cpu` / `limits.memory`. |
@@ -186,6 +188,129 @@ rebuild. Changing the selection does not convert existing logical networks. Brid
 mode does not attach team VMs to `incusbr0`; it creates a bridge for each content
 subnet. The default profile's `incusbr0` can still provide internet to image-build
 containers, and its subnet must not overlap deployment subnets.
+
+## VLAN networks (existing bridges)
+
+For events on physical hardware, where managed switches carry one VLAN per team
+network, set a host's `network_type` to **`vlan`**. Guests then attach to Linux
+bridges that **already exist** on the Incus host. LaForge never creates,
+reconfigures or deletes those bridges, and it doesn't route or NAT for them.
+
+### Preparing the hosts and switches
+
+Each `vlan` host needs a bridge for every VLAN it serves, in one of two styles:
+
+- **One bridge per VLAN**, for example `br-vlan110` with `eno1.110` as its port,
+  or a bridge plugged into a switch access port. Map the network to that bridge
+  and leave VLAN empty. Use `{team}` in the name for one bridge per team
+  (`br-t{team}-corp`).
+- **One VLAN-aware trunk bridge** (`bridge vlan_filtering 1`) on a switch trunk
+  port. Map each network to that bridge with a VLAN and a per-team step. LaForge
+  sets `vlan=` on each guest's NIC.
+
+The switches (and the router or firewall between VLANs) must carry each team's
+VLANs between hosts, route the team subnets, and provide the gateway address.
+LaForge doesn't need DHCP on the VLANs. If a site DHCP server is present, keep
+its pool away from the content addresses.
+
+### The VLAN networks
+
+`incus_vlan_networks` is the list of networks environments on this builder may
+use. The site owns each network's subnet, so the builder declares it, and an
+environment's network of the same name must declare the same CIDR. It's edited
+in the wizard's **VLAN Networks** card. Bridge names usually change between
+events, so update it before each one:
+
+```json
+{
+  "dns_servers": ["10.200.0.53", "1.1.1.1"],
+  "networks": {
+    "corp": { "cidr": "10.0.1.0/24", "parent": "br-trunk", "vlan": 110, "vlan_step": 100 },
+    "dmz":  { "cidr": "10.0.2.0/24", "parent": "br-trunk", "vlan": 120, "vlan_step": 100, "gateway": "10.0.2.254" },
+    "vdi":  { "cidr": "10.0.9.0/24", "parent": "br-t{team}-vdi", "mtu": 9000, "dns_servers": ["10.0.9.10"] }
+  }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `networks` key | The network's name, as environments name it in content. An environment can only use networks listed here, or the build fails before deploying. |
+| `cidr` | **Required.** The site subnet on this VLAN, the same for every team (each team's copy is on its own VLAN or bridge). Guests are addressed from it. The content network of the same name must declare the same CIDR, or the build fails before deploying, so content and site always agree. |
+| `parent` | The host bridge. `{team}` is replaced with the team number. |
+| `vlan` | Team 1's VLAN tag on the guest NIC (trunk bridge only). Empty means untagged: the bridge itself is on the VLAN. |
+| `vlan_step` | Added per team: team *t* gets `vlan + (t-1) × vlan_step`. |
+| `gateway` | The guests' default gateway, inside `cidr`. Defaults to its `.1`. |
+| `dns_servers` | Per-network resolvers, overriding the top-level `dns_servers`. |
+| `mtu` | Written into the guest's network config when set. |
+
+### Guest addressing
+
+Every guest gets a **static** address: its content `last_octet` on the builder
+network's `cidr`, plus the gateway, DNS servers and MTU above. A guest without a `last_octet`
+is refused.
+
+- **Hosts and compose containers** get cloud-init network-config (v1), matched by
+  a MAC address LaForge derives from the instance name. Linux guests read it from
+  `cloud-init.network-config`. Windows guests read it from the NoCloud config
+  drive with cloudbase-init, and a Windows host always gets that drive in vlan
+  mode, even with agent delivery off.
+- **Native OCI containers** have no cloud-init, so the LaForge agent (their
+  entrypoint) sets the address, route, MTU and `/etc/resolv.conf` before starting
+  the app. Agent delivery must be on. If the agent can't configure the network
+  within about 30 seconds, it doesn't start the app: it writes one line to the
+  console (`laforge-agent: network setup failed: …`) and exits, and the deploy
+  fails with that line.
+
+### Checks
+
+Bridges and VLANs are checked three times:
+
+- **Check Bridges** in the wizard runs the full check for a team count you choose,
+  against the mapping as it stands (saved or not). The Network field suggests
+  the network names the environments in the content repos use (newest ingested
+  commit of each branch, `GET /content-networks`), and flags a name that none
+  of them uses. Picking a known name fills in its CIDR, and a CIDR that some
+  environments declare differently is flagged with which ones. **Add networks
+  from an environment** picks one event's environment and adds a row for each
+  of its networks (with its CIDR) that isn't listed yet.
+- **Before every build** the environment's networks are checked against the
+  builder's list (each listed, with the same CIDR), then the same bridge check
+  runs. Errors fail the build before
+  anything deploys, and warnings are recorded as a `builder.compat.warning`
+  build event. The result is cached for an hour.
+- **When each network deploys**, LaForge confirms its bridge exists and is safe
+  to attach to. A missing bridge is retried; a managed NAT network, or a trunk
+  without VLAN filtering, fails permanently.
+
+The check reads each bridge's live state from Incus (`/1.0/networks/<name>/state`),
+on every host that serves a team using it:
+
+| Finding | Severity |
+| --- | --- |
+| The bridge is missing on a host that serves a team using it | error |
+| The bridge is a LaForge `lf-*` network, or an Incus-managed network with its own address | error |
+| The network sets `vlan`, but the bridge has VLAN filtering off | error |
+| A shared (non-`{team}`) bridge is on a different uplink VLAN on different hosts (from the VID of its VLAN sub-interface port) | error |
+| Two teams or two networks resolve to the same bridge and VLAN, or to the same uplink VLAN | error |
+| A team's VLAN falls outside 1–4094 | error |
+| MTU differs between hosts, or is below the mapped `mtu` | warning |
+| The bridge is down | warning |
+| The bridge's VLAN comes from a switch access port, so LaForge can't verify it | info (wizard only) |
+
+Teams may share a host in vlan mode; one team per host is not forced.
+
+### What LaForge doesn't do in vlan mode
+
+LaForge doesn't own these networks, so some features move to the site network:
+
+| Feature | In vlan mode |
+| --- | --- |
+| `visible_from`, private `ports:` | **Not enforced.** Incus ACLs only attach to networks Incus manages. LaForge logs a warning (and a build warning) and carries on; enforce them on the upstream router or firewall. |
+| Team isolation | The switches' job: one VLAN per team network, which the checks above confirm. |
+| `public:` ports | **Refused.** Publish them with NAT on the upstream router. |
+| Access close, reduce and `access:` windows | **Refused.** The API answers `409` with code `access_control_unsupported`, the access schedule never queues a close (one `access.unsupported` build event says so), and the Build Access page shows **Access Control Unavailable**: Close, Close All and Reduce are disabled, and teams show **Not Enforced**. Close teams at the upstream firewall. Open and extend still succeed but do nothing. |
+| Network rebuild | Works: destroying the network does nothing, deploying it re-checks the bridge, and its guests are recreated. |
+| Destroy / teardown | A network's `vlan:<bridge>` reference is never deleted, even if the host later changes mode. |
 
 ## Public port mappings
 

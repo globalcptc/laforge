@@ -719,7 +719,7 @@ func (r *Runner) executeDeploy(ctx context.Context, q *db.Queries, task db.Task,
 			}
 		}
 		nspec := builder.NetworkSpec{
-			ExternalName: externalName, DisplayName: networkDisplayName(teamNumber, obj.ObjectName), Team: team, CIDR: net.CIDR, VPCCIDR: vpcCIDR,
+			ExternalName: externalName, DisplayName: networkDisplayName(teamNumber, obj.ObjectName), Team: team, CIDR: net.CIDR, VPCCIDR: vpcCIDR, Name: net.Name,
 		}
 		r.logBuilderCall(ctx, q, task.BuildID, task.ID, "builder.deploy_network",
 			fmt.Sprintf("deploy network %s: cidr %s, team %s", obj.ObjectName, net.CIDR, team), nspec)
@@ -758,6 +758,7 @@ func (r *Runner) executeDeploy(ctx context.Context, q *db.Queries, task db.Task,
 		hspec := builder.HostSpec{
 			ExternalName: externalName, DisplayName: displayName, Team: team,
 			Network: networkExternalName(task.BuildID, teamNumber, obj), NetworkDisplayName: networkDisplayName(teamNumber, db.StrOrEmpty(obj.NetworkName)), Address: addr,
+			NetworkName: db.StrOrEmpty(obj.NetworkName), NetworkCIDR: networkCIDR(c, db.StrOrEmpty(obj.NetworkName)),
 			OS: h.OS, Size: h.Size, DiskGB: h.Disk, TCPPorts: h.Ports.TCP, UDPPorts: h.Ports.UDP,
 			// Embed-first agent delivery: hand the builder the patched binary so it
 			// can put it on the config drive; the download URL stays as fallback.
@@ -807,6 +808,7 @@ func (r *Runner) executeDeploy(ctx context.Context, q *db.Queries, task db.Task,
 		cspec := builder.ContainerSpec{
 			ExternalName: externalName, DisplayName: displayName, Team: team,
 			Network: networkExternalName(task.BuildID, teamNumber, obj), NetworkDisplayName: networkDisplayName(teamNumber, db.StrOrEmpty(obj.NetworkName)), Address: addr,
+			NetworkName: db.StrOrEmpty(obj.NetworkName), NetworkCIDR: networkCIDR(c, db.StrOrEmpty(obj.NetworkName)),
 			Image: ct.Image, Size: ct.Size, Env: ct.Env, Command: ct.Command,
 			TCPPorts: ct.Ports.TCP, UDPPorts: ct.Ports.UDP,
 			// The agent binary is planted as the app container's entrypoint on
@@ -1445,6 +1447,14 @@ func findEnvironment(c *loader.Content, name string) *loader.Environment {
 		}
 	}
 	return nil
+}
+
+// networkCIDR is a content network's CIDR by name, "" when it isn't found.
+func networkCIDR(c *loader.Content, name string) string {
+	if n := findNetwork(c, name); n != nil {
+		return n.CIDR
+	}
+	return ""
 }
 
 func findNetwork(c *loader.Content, name string) *loader.Network {
