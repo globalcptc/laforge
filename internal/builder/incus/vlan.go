@@ -173,10 +173,20 @@ func (v VLANNetworks) Validate() error {
 	return nil
 }
 
-// ValidateTeams checks that teams 1..teams resolve to valid, distinct segments:
+// ValidateTeams checks teams 1..teams on a single host: see ValidateTeamsOnHosts.
+func (v VLANNetworks) ValidateTeams(teams int) error { return v.ValidateTeamsOnHosts(teams, 1) }
+
+// ValidateTeamsOnHosts checks that teams 1..teams resolve to valid segments:
 // every VLAN in range, and no two (network, team) pairs on the same bridge and
-// VLAN -- which would put two teams, or two networks, on one broadcast domain.
-func (v VLANNetworks) ValidateTeams(teams int) error {
+// VLAN ON THE SAME HOST -- which would put two teams, or two networks, on one
+// broadcast domain. Team t is on host (t-1) % hosts, as the pool places it.
+// Teams on different hosts may reuse a bridge name and VLAN: each host is its
+// own LAN, so team 1's ct-corp on host 1 and team 7's ct-corp on host 7 are
+// separate segments.
+func (v VLANNetworks) ValidateTeamsOnHosts(teams, hosts int) error {
+	if hosts < 1 {
+		hosts = 1
+	}
 	type owner struct {
 		network string
 		team    int
@@ -194,13 +204,18 @@ func (v VLANNetworks) ValidateTeams(teams int) error {
 			if n.VLAN > 0 && (vlan < 1 || vlan > 4094) {
 				return fmt.Errorf("network %q: team %d resolves to vlan %d, outside 1-4094; lower vlan_step or vlan", name, t, vlan)
 			}
-			key := n.parentFor(t) + "\x00" + strconv.Itoa(vlan)
+			host := (t - 1) % hosts
+			key := strconv.Itoa(host) + "\x00" + n.parentFor(t) + "\x00" + strconv.Itoa(vlan)
 			if prev, ok := seen[key]; ok {
 				what := fmt.Sprintf("bridge %s", n.parentFor(t))
 				if vlan > 0 {
 					what += fmt.Sprintf(" vlan %d", vlan)
 				}
-				return fmt.Errorf("network %q team %d and network %q team %d both resolve to %s; give each team its own VLAN (vlan_step) or bridge ({team} in parent)", prev.network, prev.team, name, t, what)
+				where := "the same host"
+				if hosts > 1 {
+					where = fmt.Sprintf("host %d", host+1)
+				}
+				return fmt.Errorf("network %q team %d and network %q team %d both resolve to %s on %s; give each team on a host its own VLAN (vlan_step) or bridge ({team} in parent)", prev.network, prev.team, name, t, what, where)
 			}
 			seen[key] = owner{name, t}
 		}

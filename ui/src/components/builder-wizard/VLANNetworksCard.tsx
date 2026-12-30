@@ -243,8 +243,8 @@ export function VLANNetworksCard({
           </Button>
         </div>
         <p className="mt-2 text-xs text-fg-muted">
-          Checks every VLAN host that serves a team: each bridge exists and isn&apos;t a NAT network, VLAN filtering is on where guests are tagged, a shared bridge sits on
-          the same uplink VLAN on every host, and no two teams or networks share a VLAN.
+          Checks every VLAN host that serves a team: each bridge exists and isn&apos;t a NAT network, VLAN filtering is on where guests are tagged, and no two teams or
+          networks share a bridge and VLAN on the same host. Each host is its own LAN, so teams on different hosts can use the same bridge names.
         </p>
         {checkError && <div className="mt-2 text-xs text-danger">{checkError}</div>}
         {report && <CheckReport report={report} />}

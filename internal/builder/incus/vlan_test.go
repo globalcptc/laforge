@@ -427,3 +427,24 @@ func TestBridgeStateReadsUplinkVLAN(t *testing.T) {
 		t.Fatalf("state = %+v", st)
 	}
 }
+
+// TestVLANValidateTeamsOnHosts: each host is its own LAN, so every team can use
+// the same untagged bridge name (ct-corp) as long as no two teams share a host.
+// Team t is on host (t-1) % hosts.
+func TestVLANValidateTeamsOnHosts(t *testing.T) {
+	site := VLANNetworks{Networks: map[string]VLANNetwork{
+		"corp": {CIDR: "10.0.1.0/24", Parent: "ct-corp"},
+		"dmz":  {CIDR: "10.0.2.0/24", Parent: "ct-dmz"},
+	}}
+	if err := site.ValidateTeamsOnHosts(10, 10); err != nil {
+		t.Fatalf("10 teams on 10 hosts, same bridges on each: %v", err)
+	}
+	err := site.ValidateTeamsOnHosts(11, 10)
+	if err == nil || !strings.Contains(err.Error(), "team 1") || !strings.Contains(err.Error(), "team 11") || !strings.Contains(err.Error(), "host 1") {
+		t.Fatalf("team 11 sharing host 1 with team 1 = %v", err)
+	}
+	// One host (a single Incus builder): every team is on it.
+	if err := site.ValidateTeams(2); err == nil {
+		t.Fatal("two teams on one host's untagged bridge not caught")
+	}
+}

@@ -290,14 +290,19 @@ on every host that serves a team using it:
 | The bridge is missing on a host that serves a team using it | error |
 | The bridge is a LaForge `lf-*` network, or an Incus-managed network with its own address | error |
 | The network sets `vlan`, but the bridge has VLAN filtering off | error |
-| A shared (non-`{team}`) bridge is on a different uplink VLAN on different hosts (from the VID of its VLAN sub-interface port) | error |
-| Two teams or two networks resolve to the same bridge and VLAN, or to the same uplink VLAN | error |
+| Two teams or two networks on the **same host** resolve to the same bridge and VLAN, or to the same uplink VLAN | error |
+| A shared (non-`{team}`) bridge is on a different uplink VLAN on different hosts (from the VID of its VLAN sub-interface port): fine if each host is its own LAN, wrong if they share a switch | warning |
 | A team's VLAN falls outside 1–4094 | error |
 | MTU differs between hosts, or is below the mapped `mtu` | warning |
 | The bridge is down | warning |
 | The bridge's VLAN comes from a switch access port, so LaForge can't verify it | info (wizard only) |
 
-Teams may share a host in vlan mode; one team per host is not forced.
+Collisions are checked **per host**. Each host is treated as its own LAN, so
+teams on different hosts may use the same bridge name and VLAN: with one team
+per host, every host can have an untagged `ct-corp` bridge and every team uses
+it. Teams on the same host (team *t* is on host `(t-1) % hosts`) need their own
+VLAN or `{team}` bridge. Teams may share a host in vlan mode; one team per host
+is not forced.
 
 ### What LaForge doesn't do in vlan mode
 

@@ -69,15 +69,17 @@ func TestCheckSiteNetworksCrossHost(t *testing.T) {
 		"corp": {Parent: "br-t{team}-corp"},
 		"mgmt": {Parent: "br-mgmt"},
 	}}
-	// Host 1 serves teams 1 and 3; host 2 serves team 2.
+	// Host 1 serves teams 1 and 3; host 2 serves team 2. On host 1, team 3's
+	// bridge is wired to VLAN 101 -- team 1's, on the same host.
 	h1 := fakeVLANHost(t, "node1", map[string]string{"br-t1-corp": unmanagedBridge, "br-t3-corp": unmanagedBridge, "br-mgmt": unmanagedBridge},
 		map[string]string{
 			"br-t1-corp": perVLANBridgeState("eno1.101"), "eno1.101": vidState("101"),
-			"br-t3-corp": perVLANBridgeState("eno1.103"), "eno1.103": vidState("103"),
+			"br-t3-corp": perVLANBridgeState("eno1.101"),
 			"br-mgmt": perVLANBridgeState("eno1.900"), "eno1.900": vidState("900"),
 		}, mapping)
-	// Host 2: team 2's bridge is wired to VLAN 101 (team 1's!), and br-mgmt is on
-	// a different uplink VLAN than on host 1.
+	// Host 2: team 2's bridge is also on VLAN 101, but host 2 is its own LAN, so
+	// that's a separate segment. br-mgmt is on a different uplink VLAN than on
+	// host 1.
 	h2 := fakeVLANHost(t, "node2", map[string]string{"br-t2-corp": unmanagedBridge, "br-mgmt": unmanagedBridge},
 		map[string]string{
 			"br-t2-corp": perVLANBridgeState("eno1.101"), "eno1.101": vidState("101"),
@@ -92,18 +94,20 @@ func TestCheckSiteNetworksCrossHost(t *testing.T) {
 	if len(report.Bridges) != 3 {
 		t.Fatalf("bridges = %+v", report.Bridges)
 	}
-	if got := findingsWith(report, builder.FindingError, "VLAN 101 is shared"); len(got) != 1 {
-		t.Fatalf("team 1 and team 2 on VLAN 101 not caught: %+v", report.Findings)
+	// Teams 1 and 3 share VLAN 101 on node1: an error, attributed to node1 only.
+	// Team 2 on VLAN 101 on node2 is not part of it.
+	got := findingsWith(report, builder.FindingError, "VLAN 101 is shared")
+	if len(got) != 1 || got[0].Host != "node1" || strings.Contains(got[0].Message, "team 2") {
+		t.Fatalf("teams 1 and 3 on VLAN 101 on one host = %+v", report.Findings)
 	}
 
-	// A shared bridge must be on the same uplink VLAN everywhere -- br-mgmt is
-	// shared by teams across hosts, which is itself a shared segment, so check
-	// with one team per host.
+	// A shared bridge on a different uplink VLAN per host is only a warning:
+	// fine when each host is its own LAN.
 	report, err = p.CheckSiteNetworks(context.Background(), 2, []string{"mgmt"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := findingsWith(report, builder.FindingError, "every host must wire it to the same VLAN"); len(got) != 1 {
+	if got := findingsWith(report, builder.FindingWarning, "fine if each host is its own LAN"); len(got) != 1 || report.HasErrors() {
 		t.Fatalf("br-mgmt uplink mismatch not caught: %+v", report.Findings)
 	}
 }
@@ -146,12 +150,14 @@ func TestPoolVLANValidation(t *testing.T) {
 	mapping := incus.VLANNetworks{Networks: map[string]incus.VLANNetwork{"corp": {Parent: "br-corp"}}}
 	h := fakeVLANHost(t, "node1", nil, nil, mapping)
 	p := New([]*incus.Builder{h, h}, nil)
-	// Teams may share a host in vlan mode, but not one untagged bridge.
-	if err := p.ValidateTeamCount(1); err != nil {
-		t.Fatal(err)
+	// Every host is its own LAN: teams 1 and 2 are on different hosts, so both
+	// use br-corp untagged. Team 3 shares host 1 with team 1, and one untagged
+	// bridge can't carry two teams.
+	if err := p.ValidateTeamCount(2); err != nil {
+		t.Fatalf("one team per host on the same bridge name: %v", err)
 	}
-	if err := p.ValidateTeamCount(2); !errors.Is(err, builder.ErrPermanentConfig) {
-		t.Fatalf("two teams on one bridge = %v", err)
+	if err := p.ValidateTeamCount(3); !errors.Is(err, builder.ErrPermanentConfig) || !strings.Contains(err.Error(), "host 1") {
+		t.Fatalf("two teams on one bridge on host 1 = %v", err)
 	}
 	p.Hosts[0].Config.VLANNetworks = incus.VLANNetworks{Networks: map[string]incus.VLANNetwork{"corp": {Parent: "br-trunk", VLAN: 10, VLANStep: 1}}}
 	p.Hosts[1].Config.VLANNetworks = p.Hosts[0].Config.VLANNetworks

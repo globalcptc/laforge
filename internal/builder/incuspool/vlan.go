@@ -110,7 +110,10 @@ func (p *Pool) CheckSiteNetworks(ctx context.Context, teams int, networks []stri
 		state builder.NetworkBridgeState
 	}
 	byBridge := map[string][]seenOn{} // untemplated bridge name -> per-host states
-	byVID := map[int][]string{}       // VLAN ID -> "network team N" owners
+	// (host, VLAN ID) -> "network team N" owners. Per host: each host is its own
+	// LAN, so the same VLAN on two hosts is two separate segments.
+	type hostVID struct{ host, vid int }
+	byVID := map[hostVID][]string{}
 	for _, k := range order {
 		h := p.Hosts[k.host]
 		pk := probe{k.host, k.path, k.vlan}
@@ -150,7 +153,7 @@ func (p *Pool) CheckSiteNetworks(ctx context.Context, teams int, networks []stri
 		}
 		if vid > 0 {
 			for _, t := range tms {
-				byVID[vid] = append(byVID[vid], fmt.Sprintf("network %q team %d", k.network, t))
+				byVID[hostVID{k.host, vid}] = append(byVID[hostVID{k.host, vid}], fmt.Sprintf("network %q team %d", k.network, t))
 			}
 		}
 		if _, _, templated, _ := m.Segment(k.network, 1); !templated {
@@ -158,7 +161,9 @@ func (p *Pool) CheckSiteNetworks(ctx context.Context, teams int, networks []stri
 		}
 	}
 
-	// A shared (untemplated) bridge must be wired identically on every host.
+	// A shared (untemplated) bridge is compared across hosts. Each host may be
+	// its own LAN, so a different uplink VLAN is only a warning: it matters when
+	// the hosts share a switch fabric, and is harmless when they don't.
 	bridgeKeys := make([]string, 0, len(byBridge))
 	for k := range byBridge {
 		bridgeKeys = append(bridgeKeys, k)
@@ -169,8 +174,8 @@ func (p *Pool) CheckSiteNetworks(ctx context.Context, teams int, networks []stri
 		for _, o := range obs[1:] {
 			first := obs[0]
 			if first.state.UplinkVLAN > 0 && o.state.UplinkVLAN > 0 && first.state.UplinkVLAN != o.state.UplinkVLAN && first.state.VLAN == 0 {
-				report.Findings = append(report.Findings, builder.NetworkCheckFinding{Severity: builder.FindingError, Host: o.host, Network: o.state.Network, Bridge: o.state.Bridge,
-					Message: fmt.Sprintf("bridge %s is on VLAN %d (%s) on %s but VLAN %d (%s) on %s; every host must wire it to the same VLAN", o.state.Bridge, first.state.UplinkVLAN, first.state.UplinkPort, first.host, o.state.UplinkVLAN, o.state.UplinkPort, o.host)})
+				report.Findings = append(report.Findings, builder.NetworkCheckFinding{Severity: builder.FindingWarning, Host: o.host, Network: o.state.Network, Bridge: o.state.Bridge,
+					Message: fmt.Sprintf("bridge %s is on VLAN %d (%s) on %s but VLAN %d (%s) on %s; fine if each host is its own LAN, wrong if they share a switch", o.state.Bridge, first.state.UplinkVLAN, first.state.UplinkPort, first.host, o.state.UplinkVLAN, o.state.UplinkPort, o.host)})
 			}
 			if first.state.MTU > 0 && o.state.MTU > 0 && first.state.MTU != o.state.MTU {
 				report.Findings = append(report.Findings, builder.NetworkCheckFinding{Severity: builder.FindingWarning, Host: o.host, Network: o.state.Network, Bridge: o.state.Bridge,
@@ -179,16 +184,21 @@ func (p *Pool) CheckSiteNetworks(ctx context.Context, teams int, networks []stri
 		}
 	}
 
-	// No two (network, team) pairs on one VLAN.
-	vids := make([]int, 0, len(byVID))
+	// No two (network, team) pairs on one VLAN on the same host.
+	vids := make([]hostVID, 0, len(byVID))
 	for v := range byVID {
 		vids = append(vids, v)
 	}
-	sort.Ints(vids)
+	sort.Slice(vids, func(i, j int) bool {
+		if vids[i].host != vids[j].host {
+			return vids[i].host < vids[j].host
+		}
+		return vids[i].vid < vids[j].vid
+	})
 	for _, v := range vids {
 		if owners := byVID[v]; len(owners) > 1 {
-			report.Findings = append(report.Findings, builder.NetworkCheckFinding{Severity: builder.FindingError,
-				Message: fmt.Sprintf("VLAN %d is shared by %s; each team network needs its own VLAN", v, joinOwners(owners))})
+			report.Findings = append(report.Findings, builder.NetworkCheckFinding{Severity: builder.FindingError, Host: labels[v.host],
+				Message: fmt.Sprintf("VLAN %d is shared by %s on this host; each team network on a host needs its own VLAN", v.vid, joinOwners(owners))})
 		}
 	}
 	return report, nil
